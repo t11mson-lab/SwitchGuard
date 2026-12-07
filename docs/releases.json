@@ -51,7 +51,13 @@
     "file": "SwitchGuard-v0.3.0-Windows-x64-Portable.zip",
     "bytes": 49958527,
     "sha256": "64d89a3ab19e1a618e6e749f4e0b100dc8d91567f933aed90a5fa1dd172b21a3",
-    "sourceSnapshotAvailable": false
+    "sourceSnapshotAvailable": false,
+    "sourceBackup": {
+      "file": "SwitchGuard-src-before-v0.4-20261207-0927.tgz",
+      "bytes": 84203,
+      "sha256": "639dca4b5aee3377b46067e3caa09d5730b952f14f8060bf8284b5ee40e03508",
+      "validation": "Backup taken before next feature version; app.js, app.css and index.html exactly match the portable release. Full binary reproducibility not verified."
+    }
   },
   {
     "tag": "v0.4.0",
@@ -87,7 +93,13 @@
     "file": "SwitchGuard-v0.5.1-Windows-x64-Portable.zip",
     "bytes": 50392074,
     "sha256": "b9671f4a60b389a46954c206556f3e51d674866511bccc388b527b599d20d86e",
-    "sourceSnapshotAvailable": false
+    "sourceSnapshotAvailable": false,
+    "sourceBackup": {
+      "file": "SwitchGuard-before-v0.6-20261207-113124.tgz",
+      "bytes": 479692,
+      "sha256": "fe83adfab56d22fa166a24fdc04ee1b8de7b36884c0f703ea3f82991dc2775ea",
+      "validation": "Backup taken before next feature version; app.js, app.css and index.html exactly match the portable release. Full binary reproducibility not verified."
+    }
   },
   {
     "tag": "v0.6.0",
