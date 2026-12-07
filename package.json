@@ -1,0 +1,6 @@
+{
+  "name": "switchguard-browser-checks",
+  "private": true,
+  "scripts": { "test:browser": "node tests/browser-smoke.cjs", "test:topology": "node tests/topology-browser.cjs" },
+  "devDependencies": { "playwright": "1.65.2" }
+}

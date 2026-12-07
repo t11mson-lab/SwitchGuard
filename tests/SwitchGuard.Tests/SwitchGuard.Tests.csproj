@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><IsTestProject>true</IsTestProject><IsPackable>false</IsPackable></PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5"><PrivateAssets>all</PrivateAssets></PackageReference>
+    <ProjectReference Include="../../src/SwitchGuard/SwitchGuard.csproj" />
+  </ItemGroup>
+  <Target Name="CopyNative" AfterTargets="Build">
+    <ItemGroup>
+      <TestNative Include="../../src/SwitchGuard/bin/$(Configuration)/net10.0/libswitchguard_native.so" Condition="Exists('../../src/SwitchGuard/bin/$(Configuration)/net10.0/libswitchguard_native.so')" />
+      <TestNative Include="../../src/SwitchGuard/bin/$(Configuration)/net10.0/switchguard_native.dll" Condition="Exists('../../src/SwitchGuard/bin/$(Configuration)/net10.0/switchguard_native.dll')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(TestNative)" DestinationFolder="$(OutDir)" />
+  </Target>
+</Project>

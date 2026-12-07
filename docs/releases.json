@@ -1,0 +1,101 @@
+[
+  {
+    "tag": "legacy-20261204",
+    "date": "2026-12-04",
+    "title": "Ранняя проверенная сборка",
+    "file": "SwitchGuard-Windows-x64-Portable-tested-20261204.zip",
+    "bytes": 49923820,
+    "sha256": "4e83b50451ec74ba6be9e6d84a12c748cfe48fe6f0ef774358a6b70d7e01b75e",
+    "sourceSnapshotAvailable": false
+  },
+  {
+    "tag": "v0.2",
+    "date": "2026-12-04",
+    "title": "Топология стенда",
+    "file": "SwitchGuard-v0.2-Windows-x64-Portable.zip",
+    "bytes": 49935925,
+    "sha256": "45f0da22b1ddf6a2f9464b254b9f821e33753c9c8152fdced728f1853061f612",
+    "sourceSnapshotAvailable": false
+  },
+  {
+    "tag": "v0.2.1",
+    "date": "2026-12-04",
+    "title": "Отображение компьютера",
+    "file": "SwitchGuard-v0.2.1-Windows-x64-Portable.zip",
+    "bytes": 49937714,
+    "sha256": "e503c715f3656eaf72f91e3e2cfd852a2e369706185f64daf0a603be2d8e3f75",
+    "sourceSnapshotAvailable": false
+  },
+  {
+    "tag": "v0.2.2",
+    "date": "2026-12-04",
+    "title": "Новая компоновка топологии",
+    "file": "SwitchGuard-v0.2.2-Windows-x64-Portable.zip",
+    "bytes": 49945376,
+    "sha256": "edc741999f243527b5e4bf6179943853cef5fd7b0c79cfe26ff9ba046b436dad",
+    "sourceSnapshotAvailable": false
+  },
+  {
+    "tag": "v0.2.3",
+    "date": "2026-12-04",
+    "title": "Линии обходных связей",
+    "file": "SwitchGuard-v0.2.3-Windows-x64-Portable.zip",
+    "bytes": 49946173,
+    "sha256": "476d6f7867d27948266853c23265f15d4be6ad7589a7652eca6c87b3e8cdb3b6",
+    "sourceSnapshotAvailable": false
+  },
+  {
+    "tag": "v0.3.0",
+    "date": "2026-12-04",
+    "title": "Анализ топологии",
+    "file": "SwitchGuard-v0.3.0-Windows-x64-Portable.zip",
+    "bytes": 49958527,
+    "sha256": "64d89a3ab19e1a618e6e749f4e0b100dc8d91567f933aed90a5fa1dd172b21a3",
+    "sourceSnapshotAvailable": false
+  },
+  {
+    "tag": "v0.4.0",
+    "date": "2026-12-07",
+    "title": "Автоматика и отчёты",
+    "file": "SwitchGuard-v0.4.0-Windows-x64-Portable.zip",
+    "bytes": 50350446,
+    "sha256": "856d55ff445f68ebc1664cc3ea8d30de103a392d15f883e646d4fb4a520eff76",
+    "sourceSnapshotAvailable": false
+  },
+  {
+    "tag": "v0.4.1",
+    "date": "2026-12-07",
+    "title": "Имена компьютеров",
+    "file": "SwitchGuard-v0.4.1-Windows-x64-Portable.zip",
+    "bytes": 50359663,
+    "sha256": "4ed3c4aa527699d1356b8099e27e972f80b3ad24b52d61300237a344b1e310ca",
+    "sourceSnapshotAvailable": false
+  },
+  {
+    "tag": "v0.5.0",
+    "date": "2026-12-07",
+    "title": "Инвентаризация клиентов",
+    "file": "SwitchGuard-v0.5.0-Windows-x64-Portable.zip",
+    "bytes": 50384832,
+    "sha256": "de168c5439116c909a96cc08bc22f87ef2381667113651ce3842349e490fbeeb",
+    "sourceSnapshotAvailable": false
+  },
+  {
+    "tag": "v0.5.1",
+    "date": "2026-12-07",
+    "title": "Диагностика доступа и защита учётных данных",
+    "file": "SwitchGuard-v0.5.1-Windows-x64-Portable.zip",
+    "bytes": 50392074,
+    "sha256": "b9671f4a60b389a46954c206556f3e51d674866511bccc388b527b599d20d86e",
+    "sourceSnapshotAvailable": false
+  },
+  {
+    "tag": "v0.6.0",
+    "date": "2026-12-07",
+    "title": "Локальные характеристики и диагностика",
+    "file": "SwitchGuard-v0.6.0-Windows-x64-Portable.zip",
+    "bytes": 50400985,
+    "sha256": "08a8392f60abbf2594cf26c14e88de5ec196923bc5e4f18be4eca209ec7ddb3d",
+    "sourceSnapshotAvailable": true
+  }
+]

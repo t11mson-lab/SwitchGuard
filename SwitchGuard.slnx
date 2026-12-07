@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/SwitchGuard/SwitchGuard.csproj" />
+  <Project Path="tests/SwitchGuard.Tests/SwitchGuard.Tests.csproj" />
+</Solution>

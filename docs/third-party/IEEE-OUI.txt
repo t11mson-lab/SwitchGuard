@@ -1,0 +1,4 @@
+Data/oui.tsv.gz is derived from the IEEE Registration Authority MA-L (OUI)
+public listing (https://standards-oui.ieee.org/), as distributed in the
+hwdata package (/usr/share/hwdata/oui.txt). Only the 24-bit prefix and a
+shortened organization name are kept. Rebuild with scripts/build-oui.py.

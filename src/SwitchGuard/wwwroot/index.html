@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark light"><meta name="description" content="Локальное управление учебной сетью: топология, коммутаторы и порты.">
+  <title>SwitchGuard — управление сетью</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#overview" aria-label="SwitchGuard, обзор"><span class="brand-mark">▦</span><span>Switch<span class="brand-light">Guard</span><small>NETWORK CONTROL</small></span></a>
+    <div class="workspace"><span class="workspace-icon">L</span><div>Учебный стенд<small>Сеть под контролем</small></div><span class="workspace-lock">⌑</span></div>
+    <div class="nav-label">УПРАВЛЕНИЕ</div>
+    <nav aria-label="Основная навигация">
+      <a href="#overview" data-page="overview"><span>◫</span>Обзор</a>
+      <a href="#devices" data-page="devices"><span>▤</span>Коммутаторы<span class="nav-count" id="device-count">—</span></a>
+      <a href="#topology" data-page="topology"><span>⌘</span>Топология</a>
+      <a href="#clients" data-page="clients"><span>⌂</span>Клиенты<span class="nav-count" id="client-count">—</span></a>
+      <a href="#audit" data-page="audit"><span>≡</span>Журнал действий</a>
+      <a href="#report" data-page="report"><span>⎙</span>Отчёт</a>
+      <a href="#settings" data-page="settings"><span>⚙</span>Настройки</a>
+    </nav>
+    <div class="sidebar-bottom"><div class="local-badge"><span class="dot green"></span>Работает локально</div><p>Данные и управление<br>остаются на этом компьютере.</p><div class="sidebar-footer">SwitchGuard <span>v0.6.0</span></div></div>
+  </aside>
+  <div class="shell">
+    <header class="topbar"><div class="breadcrumb">Учебный стенд <span>/</span> <strong id="breadcrumb">Обзор</strong></div><div class="topbar-end"><button class="theme-toggle" id="theme-toggle" aria-label="Переключить тему" title="Тёмная / светлая тема">◐</button><span class="mode-badge" id="mode-badge">ДЕМО</span><span class="server-badge"><span class="dot green"></span>Локальный сервер</span></div></header>
+    <main id="main" tabindex="-1"><div class="loading">Подключение к локальному серверу…</div></main>
+    <footer class="page-footer"><span>SwitchGuard · управление портами сети</span><span id="footer-scope">Изолированный учебный стенд</span></footer>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <dialog id="node-dialog" class="port-dialog" aria-labelledby="node-title"><div id="node-content"></div></dialog>
+  <dialog id="client-dialog" class="port-dialog client-dialog" aria-labelledby="client-title"><div id="client-content"></div></dialog>
+  <dialog id="port-dialog" class="port-dialog" aria-labelledby="port-title"><div id="port-content"></div></dialog>
+</body>
+</html>

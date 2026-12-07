@@ -1,0 +1,28 @@
+**/bin/
+**/obj/
+**/node_modules/
+artifacts/
+data/
+*.local.json
+.env
+*.db
+*.db-shm
+*.db-wal
+*.user
+**/__pycache__/
+*.pyc
+
+# Release binaries belong in GitHub Releases, not Git history.
+Artifatct/
+*.zip
+*.tar.gz
+*.7z
+# Local credentials, diagnostics and editor state.
+**/secrets.json
+.env.*
+*.log
+*.jsonl
+.vs/
+.vscode/
+.DS_Store
+Thumbs.db

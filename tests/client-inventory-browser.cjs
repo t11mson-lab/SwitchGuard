@@ -1,0 +1,43 @@
+const assert=require('node:assert/strict');
+const {chromium}=require('playwright');
+const base=process.env.SWITCHGUARD_TEST_URL||'http://127.0.0.1:5099';
+(async()=>{
+ const browser=await chromium.launch({executablePath:'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
+ try{
+  const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  assert.equal((await(await page.request.get(base+'/api/state')).json()).mode,'demo');
+  const self=(await(await page.request.get(base+'/api/clients')).json()).find(c=>c.thisComputer);
+  assert.ok(self);assert.equal(self.inventory.source,'local');assert.ok(self.inventory.memoryBytes>0);
+  await page.goto(base+'/#clients');
+  await page.locator(`[data-client="${self.mac}"]`).click();
+  const content=page.locator('#client-content');
+  assert.match(await content.innerText(),/локально, без SNMP/);
+  assert.match(await content.innerText(),/Доступно логических процессоров/);
+  assert.match(await content.innerText(),/Диски/);
+  const refreshed=page.waitForResponse(r=>r.url().endsWith('/api/clients/inventory')&&r.request().method()==='POST');
+  await page.getByRole('button',{name:'Обновить характеристики',exact:true}).click();
+  assert.equal((await refreshed).status(),200);
+  await page.getByRole('button',{name:'Обновить характеристики',exact:true}).waitFor();
+  await page.screenshot({path:'artifacts/local-inventory.png'});
+  await page.setViewportSize({width:390,height:844});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  await page.screenshot({path:'artifacts/local-inventory-mobile.png'});
+  await page.getByRole('button',{name:'Готово',exact:true}).click();
+  const session=await(await page.request.get(base+'/api/session')).json();
+  const headers={'X-SwitchGuard-Token':session.token};
+  const setup=await(await page.request.get(base+'/api/settings')).json();
+  assert.equal((await page.request.put(base+'/api/settings',{headers,data:{...setup.settings,readHostInventory:false}})).status(),200);
+  await page.reload();
+  await page.locator('[data-client="38:2C:4A:78:20:10"]').click();
+  assert.match(await content.innerText(),/Опрос характеристик выключен/);
+  assert.equal(await page.getByRole('button',{name:'Повторить опрос',exact:true}).isDisabled(),true);
+  await page.getByRole('button',{name:'Готово',exact:true}).click();
+  await page.locator(`[data-client="${self.mac}"]`).click();
+  assert.equal(await page.getByRole('button',{name:'Обновить характеристики',exact:true}).isEnabled(),true);
+  assert.equal((await page.request.post(base+'/api/clients/inventory',{data:{mac:self.mac}})).status(),403);
+  assert.equal((await page.request.post(base+'/api/clients/inventory',{headers,data:{mac:'8.8.8.8'}})).status(),400);
+  assert.deepEqual(errors,[]);
+  console.log('Local inventory/diagnostics browser passed: current PC, retry, disabled remote inventory, mobile, CSRF, unknown-client rejection.');
+ }finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exit(1)});
