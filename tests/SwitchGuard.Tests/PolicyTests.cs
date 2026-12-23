@@ -44,7 +44,7 @@ public sealed class PolicyTests {
         PortPolicy.Evaluate(Switch(p),p,m,new(),Now);Assert.False(p.Candidate);
         PortPolicy.Evaluate(Switch(p),p,m,new(),Now.AddMinutes(16));Assert.True(p.Candidate);
     }
-    [Theory] [InlineData("0.0.0.0/0")] [InlineData("10.0.0.0/8")] [InlineData("8.8.8.0/24")] [InlineData("172.30.99.12/24")]
+    [Theory] [InlineData("0.0.0.0/0")] [InlineData("10.0.0.0/8")] [InlineData("8.8.8.0/24")] [InlineData("172.30.99.12/24")] [InlineData("10.10.0.0/21")] [InlineData("10.10.1.0/22")]
     public void RejectsBroadPublicAndMisalignedScopes(string cidr) => Assert.Throws<OperationException>(()=>NetworkScope.ParseCidr(cidr));
     [Theory] [InlineData("10.117.1.1")] [InlineData("172.30.99.0")] [InlineData("172.30.99.255")] [InlineData("example.com")]
     public void DoesNotReachAddressesOutsideExplicitLab(string address) => Assert.Throws<OperationException>(()=>NetworkScope.TargetAddress(address,"172.30.99.0/24"));

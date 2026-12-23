@@ -7,8 +7,8 @@ namespace SwitchGuard.Services;
 public sealed class NetworkScope {
     public static (uint Network, uint Mask, int Prefix) ParseCidr(string cidr) {
         var parts = cidr.Split('/');
-        if (parts.Length != 2 || !IPAddress.TryParse(parts[0], out var ip) || ip.AddressFamily != AddressFamily.InterNetwork || !int.TryParse(parts[1], out var prefix) || prefix < 24 || prefix > 30)
-            throw new OperationException("Укажите отдельную IPv4-подсеть стенда с маской /24–/30.");
+        if (parts.Length != 2 || !IPAddress.TryParse(parts[0], out var ip) || ip.AddressFamily != AddressFamily.InterNetwork || !int.TryParse(parts[1], out var prefix) || prefix < 22 || prefix > 30)
+            throw new OperationException("Укажите отдельную IPv4-подсеть стенда с маской /22–/30.");
         uint mask = uint.MaxValue << (32 - prefix), number = Number(ip);
         if ((number & mask) != number) throw new OperationException("В диапазоне укажите адрес сети, например 172.30.99.0/24.");
         var bytes = ip.GetAddressBytes();
@@ -48,6 +48,9 @@ public sealed class NetworkScope {
         if (s.Mode is not ("demo" or "network")) throw new OperationException("Неизвестный режим.");
         if (s.ScanIntervalSeconds is < 10 or > 3600 || s.DiscoveryIntervalSeconds is < 30 or > 86400 || s.InactiveMinutes is < 1 or > 10080 || s.RequiredDownObservations is < 2 or > 100 || s.ManualOpenGraceMinutes is < 1 or > 1440)
             throw new OperationException("Проверьте интервалы: опрос 10–3600 с, простой 1–10080 мин, наблюдения 2–100, защита 1–1440 мин.");
+        if (s.ClosePortMode is not ("quarantine" or "shutdown")) throw new OperationException("Неизвестный способ закрытия порта.");
+        if (s.QuarantineVlan is < 2 or > 4094) throw new OperationException("VLAN карантина: от 2 до 4094 (VLAN 1 не подходит).");
+        if (s.ForgetDiscoveredHours is < 0 or > 8760) throw new OperationException("Срок забывания найденных устройств: 0–8760 часов (0 — не забывать).");
         ParseCidr(s.DiscoveryCidr);
         if (s.Targets.Count > 64 || s.Targets.Select(t => t.Address).Distinct().Count() != s.Targets.Count) throw new OperationException("Допускается до 64 различных адресов устройств.");
         foreach (var t in s.Targets) {
@@ -56,6 +59,9 @@ public sealed class NetworkScope {
         }
         // A dry run never writes, so it does not need write permission.
         if (s.Mode == "network" && s.AutomationEnabled && !s.AutomationDryRun && !s.NetworkWritesEnabled) throw new OperationException("Для автоматики на стенде сначала разрешите изменение реальных портов.");
+        if ((s.WinBoxPath ?? "") != "" && (s.WinBoxPath!.Length > 260 || s.WinBoxPath.Any(char.IsControl) || !Path.IsPathFullyQualified(s.WinBoxPath) ||
+            !Path.GetFileName(s.WinBoxPath).StartsWith("winbox", StringComparison.OrdinalIgnoreCase)))
+            throw new OperationException("Укажите полный путь к программе WinBox, например C:\\Tools\\winbox64.exe.");
         if (s.Mode == "network") { ValidateBinding(s); if (s.Targets.Any(t => t.Address == s.LocalAddress)) throw new OperationException("Адрес компьютера не должен совпадать с адресом устройства."); }
     }
 }

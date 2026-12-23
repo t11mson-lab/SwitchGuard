@@ -45,6 +45,23 @@ public sealed class DemoAdapter : IDeviceAdapter {
         p.Oper = open && p.Macs.Count > 0 ? "up" : "down";
         Save(); return Task.CompletedTask;
     } }
+    public Task<(string Admin, string Oper)?> ReadPortState(Device device, int ifIndex, Settings settings, CancellationToken ct) { lock (sync) {
+        if (!devices.TryGetValue(device.Address, out var d) || d.Status == "offline") throw new OperationException("Имитация потери связи со свичом.");
+        var p = d.Ports.FirstOrDefault(p => p.IfIndex == ifIndex) ?? throw new OperationException("Порт не найден.");
+        return Task.FromResult<(string, string)?>((p.Admin, p.Oper));
+    } }
+    public Task EnsureVlan(Device device, int vlan, string name, Settings settings, CancellationToken ct) => Task.CompletedTask;
+    public Task MoveAccessPort(Device device, Port port, int from, int to, Settings settings, CancellationToken ct) { lock (sync) {
+        var ports = devices[device.Address].Ports; var i = ports.FindIndex(p => p.IfIndex == port.IfIndex);
+        if (i < 0 || ports[i].Pvid != from) throw new OperationException($"Порт не находится в VLAN {from}.");
+        ports[i] = ports[i] with { Pvid = to, UntaggedVlans = [to], TaggedVlans = [], Macs = ports[i].Macs.Select(m => m with { Vlan = to }).ToList() };
+        Save(); return Task.CompletedTask;
+    } }
+    public Task<Dictionary<int, PortObservation>?> ObservePorts(Device device, IReadOnlyCollection<int> ifIndexes, int vlan, Settings settings, CancellationToken ct) { lock (sync) {
+        if (!devices.TryGetValue(device.Address, out var d) || d.Status == "offline") throw new OperationException("Имитация потери связи со свичом.");
+        return Task.FromResult<Dictionary<int, PortObservation>?>(ifIndexes.ToDictionary(i => i, i => d.Ports.FirstOrDefault(p => p.IfIndex == i) is { } p
+            ? new PortObservation(p.Oper, p.Macs.Select(m => m.Address).Distinct().ToList()) : new PortObservation("unknown", [])));
+    } }
     public Task<List<Target>> Discover(Settings settings, CancellationToken ct) => Task.FromResult(devices.Keys.Where(ip => !settings.Targets.Any(t => t.Address == ip)).Select(ip => new Target(ip)).ToList());
     public void SetLink(string address, int index, bool up) { lock (sync) {
         var p = devices[address].Ports.Single(p => p.IfIndex == index);

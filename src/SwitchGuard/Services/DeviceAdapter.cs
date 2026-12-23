@@ -9,6 +9,14 @@ namespace SwitchGuard.Services;
 public interface IDeviceAdapter {
     Task<Device> Read(Target target, Settings settings, CancellationToken ct);
     Task SetAdmin(Device device, Port port, bool open, Settings settings, CancellationToken ct);
+    // Admin and link state of one port in a single request, for fast port commands.
+    // null: the adapter cannot do it and the caller falls back to a full Read.
+    Task<(string Admin, string Oper)?> ReadPortState(Device device, int ifIndex, Settings settings, CancellationToken ct) => Task.FromResult<(string, string)?>(null);
+    // Quarantine: create the isolated VLAN, move an access port between VLANs, and watch
+    // quarantined ports (link and MACs learned in the quarantine VLAN).
+    Task EnsureVlan(Device device, int vlan, string name, Settings settings, CancellationToken ct) => throw new OperationException("Закрытие через карантинный VLAN не поддерживается для этого устройства.");
+    Task MoveAccessPort(Device device, Port port, int from, int to, Settings settings, CancellationToken ct) => throw new OperationException("Закрытие через карантинный VLAN не поддерживается для этого устройства.");
+    Task<Dictionary<int, PortObservation>?> ObservePorts(Device device, IReadOnlyCollection<int> ifIndexes, int vlan, Settings settings, CancellationToken ct) => Task.FromResult<Dictionary<int, PortObservation>?>(null);
     Task<List<Target>> Discover(Settings settings, CancellationToken ct);
     Task<List<Target>> Discover(Settings settings, IProgress<int> progress, CancellationToken ct) => Discover(settings, ct);
     // Persist the running configuration (survives a switch reboot). Returns a short device response.
@@ -164,6 +172,19 @@ public sealed class SnmpAdapter(CredentialStore credentials, Func<string, Settin
             throw new OperationException("Свич не ответил на SNMP SET. Возможны неверная community записи, ограничения доступа или потеря связи. Команда не повторяется; обновите состояние порта перед следующей попыткой.");
         }
     }
+    private VlanControl Vlans(Device device, Settings settings) {
+        if (!settings.NetworkWritesEnabled) throw new OperationException("Изменение реальных портов выключено в настройках.");
+        if (credentials.Read().WriteCommunity == "" && clientFactory is null) throw new OperationException("Не задана SNMP community для записи.");
+        return new(Client(device.Address, settings), Client(device.Address, settings, true));
+    }
+    public Task EnsureVlan(Device device, int vlan, string name, Settings settings, CancellationToken ct) => Vlans(device, settings).EnsureVlan(vlan, name, ct);
+    public Task MoveAccessPort(Device device, Port port, int from, int to, Settings settings, CancellationToken ct) => Vlans(device, settings).MoveAccessPort(port.IfIndex, from, to, ct);
+    public async Task<Dictionary<int, PortObservation>?> ObservePorts(Device device, IReadOnlyCollection<int> ifIndexes, int vlan, Settings settings, CancellationToken ct) =>
+        await new VlanControl(Client(device.Address, settings), Client(device.Address, settings)).Observe(ifIndexes, vlan, ct);
+    public async Task<(string Admin, string Oper)?> ReadPortState(Device device, int ifIndex, Settings settings, CancellationToken ct) {
+        var values = await Client(device.Address, settings).Get([$"{IfTable}.7.{ifIndex}", $"{IfTable}.8.{ifIndex}"], ct);
+        return values.Count == 2 ? (Admin(values[0].Data), Oper(values[1].Data)) : null;
+    }
     public async Task<string> SaveConfig(Device device, Settings settings, CancellationToken ct) {
         if (!settings.NetworkWritesEnabled) throw new OperationException("Изменение реальных устройств выключено в настройках.");
         var command = SaveCommand(device) ?? throw new OperationException("Для этого профиля сохранение конфигурации не поддерживается.");
@@ -252,7 +273,10 @@ public sealed class SnmpAdapter(CredentialStore credentials, Func<string, Settin
     private static int Last(string oid) => int.Parse(oid.Split('.')[^1]);
     private static string Admin(ISnmpData? v) => v is Integer32 i ? i.ToInt32() switch { 1 => "up", 2 => "down", _ => "unknown" } : "unknown";
     public static string StpName(int state) => state switch { 1 => "disabled", 2 => "blocking", 3 => "listening", 4 => "learning", 5 => "forwarding", 6 => "broken", _ => "" };
-    private static string Oper(ISnmpData? v) => v is Integer32 i ? i.ToInt32() switch { 1 => "up", 2 => "down", _ => "unknown" } : "unknown";
+    private static string Oper(ISnmpData? v) => v is Integer32 i ? OperStatus(i.ToInt32()) : "unknown";
+    // IF-MIB ifOperStatus. dormant (5), notPresent (6, e.g. an empty SFP cage) and
+    // lowerLayerDown (7) carry no traffic: they are "no link", not missing data.
+    public static string OperStatus(int value) => value switch { 1 => "up", 2 or 5 or 6 or 7 => "down", _ => "unknown" };
     public static int? PortNumber(string name) {
         var m = Regex.Match(name.Trim(), @"^(?:eth(?:ernet)?\s*)?(?:\d+/){0,2}(\d+)$|\bPort\s+(\d+)\s*$", RegexOptions.IgnoreCase);
         return m.Success ? int.Parse(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value) : null;

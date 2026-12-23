@@ -34,7 +34,7 @@ public sealed class FeatureTests {
 
     [Fact] public async Task PortChangeMarksConfigUnsavedUntilSaved() {
         var (m, s, _) = CreateWithClock(); await m.Scan(default);
-        await m.Write("172.30.99.12", 510, true, default);
+        await m.Write("172.30.99.12", 510, true, default); await m.FlushSaves();
         Assert.True(m.Snapshot.Devices.Single(d => d.Name == "LAB-SW2").UnsavedChanges);
         await m.SaveConfig("172.30.99.12", default);
         var d = m.Snapshot.Devices.Single(d => d.Name == "LAB-SW2");
@@ -45,7 +45,7 @@ public sealed class FeatureTests {
 
     [Fact] public async Task SaveAfterChangeOptionSavesAutomatically() {
         var (m, s, _) = CreateWithClock(); await m.Configure(m.Settings with { SaveConfigAfterChange = true }, default); await m.Scan(default);
-        await m.Write("172.30.99.12", 510, true, default);
+        await m.Write("172.30.99.12", 510, true, default); await m.FlushSaves();
         Assert.False(m.Snapshot.Devices.Single(d => d.Name == "LAB-SW2").UnsavedChanges);
         Assert.Contains(s.AuditLog(), e => e.Action == "save-config" && e.Result == "success" && e.Reason.StartsWith("Автосохранение"));
     }

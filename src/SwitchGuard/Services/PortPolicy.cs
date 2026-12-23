@@ -50,8 +50,11 @@ public static class PortPolicy {
         p.ManualBlockReason = ManualProtection(d, p, knownDevices); p.ManualAllowed = p.ManualBlockReason == "";
         p.ProtectionReason = Protection(d, p, m, knownDevices); p.Protected = p.ProtectionReason.Length > 0;
         p.DownSince = m.DownSince; p.DownObservations = m.DownObservations; p.ManualUntil = m.ManualUntil;
+        p.Quarantined = p.Pvid is { } pvid && pvid == s.QuarantineVlan;
+        p.QuarantineFrom = p.Quarantined ? m.OriginalVlan : null;
         p.Candidate = false;
         p.Decision = !d.Complete || d.Status != "online" ? "Нет свежих данных" :
+            p.Quarantined ? $"Закрыт · карантин VLAN {s.QuarantineVlan}" :
             p.Protected ? p.ProtectionReason : p.Admin == "down" ? "Уже отключён" :
             p.Admin != "up" || p.Oper == "unknown" ? "Состояние неизвестно" : p.Oper != "down" ? "Линк активен" :
             m.ManualUntil > now ? "Защита после ручного открытия" :

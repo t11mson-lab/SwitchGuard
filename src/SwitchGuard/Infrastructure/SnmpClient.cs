@@ -53,6 +53,7 @@ public sealed class SnmpClient(IPAddress local, IPAddress remote, string communi
             throw new OperationException("Получен некорректный ответ SNMP.");
         }
     }
+    public Task<IList<Variable>> Set(IList<Variable> variables, CancellationToken ct) => Exchange("set", variables, ct);
     public Task<IList<Variable>> Get(IEnumerable<string> oids, CancellationToken ct) => Exchange("get", oids.Select(o => new Variable(new ObjectIdentifier(o))).ToList(), ct);
     public Task<IList<Variable>> SetAdmin(int index, bool open, CancellationToken ct) => Exchange("set", [new(new ObjectIdentifier($"1.3.6.1.2.1.2.2.1.7.{index}"), new Integer32(open ? 1 : 2))], ct);
     public async Task<List<Variable>> Walk(string root, CancellationToken ct) {

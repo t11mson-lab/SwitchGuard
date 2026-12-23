@@ -23,7 +23,38 @@ public sealed record Settings {
     public string DiscoveryCidr { get; init; } = "172.30.99.0/24";
     public string LocalAddress { get; init; } = "";
     public List<Target> Targets { get; init; } = [new("172.30.99.11", "dlink1210"), new("172.30.99.12", "dlink1250"), new("172.30.99.1", "router")];
+    // Devices added by discovery (profile observe) that do not answer for this long are
+    // removed from the list automatically; 0 keeps them forever.
+    public int ForgetDiscoveredHours { get; init; } = 24;
+    // How "close port" works: "quarantine" moves the port into an isolated VLAN, so a
+    // device plugged in later is still seen (link, MAC); "shutdown" disables the port.
+    public string ClosePortMode { get; init; } = "quarantine";
+    // Isolated VLAN for closed ports. It must not be carried on any uplink.
+    public int QuarantineVlan { get; init; } = 999;
+    // Full path to winbox.exe for the "Open in WinBox" button; empty disables it.
+    public string WinBoxPath { get; init; } = "";
 }
+// Manual console endpoints of one device. Null fields fall back to auto-detection.
+public sealed record ConsoleOverride(string? TelnetHost = null, int? TelnetPort = null, string? WebUrl = null);
+// Result of the last TCP check of a device's management services; null means not checked.
+public sealed record ConsoleProbe(bool? Telnet, bool? Http, bool? Https, DateTimeOffset? CheckedAt, string? Error = null);
+public sealed record ConsoleTarget {
+    public string Address { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Model { get; init; } = "";
+    public string Profile { get; init; } = "observe";
+    public string Status { get; init; } = "unknown";
+    public ConsoleProbe Probe { get; init; } = new(null, null, null, null);
+    public ConsoleOverride? Override { get; init; }
+    public string TelnetHost { get; init; } = "";
+    public int TelnetPort { get; init; } = 23;
+    // Telnet status of the endpoint actually used: open, closed, unknown, manual.
+    public string TelnetState { get; init; } = "unknown";
+    public string WebUrl { get; init; } = "";
+    public bool WinBox { get; init; }
+}
+public sealed record ConsoleOverrideRequest(string Address, string? TelnetHost, int? TelnetPort, string? WebUrl);
+public sealed record TerminalStatus(bool Active, string Address = "", string Name = "", string Endpoint = "", DateTimeOffset? Since = null, string LogFile = "");
 public sealed record MacEntry(string Address, int? Vlan);
 public sealed record ArpEntry(string Mac, string Ip, int IfIndex);
 public sealed record Neighbor(int LocalIfIndex, string LocalPort, string RemoteName, string RemotePort, string ChassisId, string Description, string RemotePortMac = "", string RemoteKind = "neighbor", string RemotePortDescription = "");
@@ -51,6 +82,10 @@ public sealed record Port {
     public long? InBps { get; set; }
     public long? OutBps { get; set; }
     public bool Protected { get; set; }
+    // Closed by moving it into the quarantine VLAN (PVID = quarantine VLAN).
+    public bool Quarantined { get; set; }
+    // VLAN the port returns to when it is opened again.
+    public int? QuarantineFrom { get; set; }
     public string ProtectionReason { get; set; } = "";
     public bool ManualAllowed { get; set; }
     public string ManualBlockReason { get; set; } = "";
@@ -89,6 +124,12 @@ public sealed record PortMemory {
     public Dictionary<string, DateTimeOffset> KnownMacs { get; set; } = [];
     public bool Baselined { get; set; }
     public DateTimeOffset? DryRunLoggedFor { get; set; }
+    // Quarantine: the access VLAN before closing, and the current connection episode.
+    // The link and MACs present at the moment of closing are the baseline (no alert).
+    public int? OriginalVlan { get; set; }
+    public bool QuarantineLink { get; set; }
+    public List<string> QuarantineMacs { get; set; } = [];
+    public long? QuarantineAlertId { get; set; }
     public long LastInOctets { get; set; }
     public long LastOutOctets { get; set; }
     public DateTimeOffset? LastCounterAt { get; set; }
@@ -144,7 +185,12 @@ public sealed record ClientView {
 }
 public sealed record DeviceAlert(long Id, DateTimeOffset At, string Device, string DeviceName, string Port, int IfIndex, string Mac, int? Vlan, string Vendor, string Ip) {
     public bool Acknowledged { get; set; }
+    // "new-device": a new MAC on an open client port; "quarantine": something was
+    // plugged into a closed (quarantined) port.
+    public string Kind { get; init; } = "new-device";
 }
+// Link and MAC addresses of one port, read without a full poll.
+public sealed record PortObservation(string Oper, List<string> Macs);
 public sealed record ConfigState(bool Unsaved, DateTimeOffset? LastSaved);
 public sealed record LocalEndpoint(string MacAddress, string Name, string Address, string InterfaceName);
 public sealed record TopologyNode(string Id, string Label, string Kind, string Detail, string Status, string? DeviceAddress = null) {
@@ -206,5 +252,10 @@ public sealed record Snapshot {
     public List<Device> Devices { get; set; } = [];
     public Topology Topology { get; set; } = new([], []);
     public string? ScanError { get; set; }
+    public Rediscovery? Rediscovery { get; set; }
 }
+// Result of a full rescan: new devices added and listed devices that did not answer.
+public sealed record Rediscovery(DateTimeOffset At, List<string> Added, List<MissingDevice> Missing);
+public sealed record MissingDevice(string Address, string Name, string Profile, DateTimeOffset? LastSeen, bool Discovered);
+public sealed record RemoveDevicesRequest(List<string> Addresses);
 public sealed class OperationException(string message, string code = "invalid_operation") : Exception(message) { public string Code { get; } = code; }

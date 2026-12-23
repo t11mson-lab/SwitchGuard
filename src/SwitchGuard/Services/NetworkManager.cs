@@ -31,6 +31,8 @@ public sealed class NetworkManager {
     // polled less and less often, so the program does not hammer them with bad credentials.
     private readonly Dictionary<string, (int Failures, DateTimeOffset Next)> backoff = [];
     private bool forcePoll;
+    // Address → when discovery added it to the list. Only such devices may be forgotten automatically.
+    private Dictionary<string, DateTimeOffset> discovered = [];
     public bool AdminLoginRejected { get { lock (sync) return adminLoginRejected; } }
     private bool adminLoginRejected;
     public void ResetAdminLogin() { lock (sync) { adminLoginRejected = false; store.Save("admin-login-rejected", false); } }
@@ -65,6 +67,7 @@ public sealed class NetworkManager {
     }
     private void LoadModeState() {
         configStates = store.Read<Dictionary<string, ConfigState>>("config:" + settings.Mode) ?? [];
+        discovered = store.Read<Dictionary<string, DateTimeOffset>>("discovered:" + settings.Mode) ?? [];
         hostNames = new(store.Read<Dictionary<string, HostName>>("hostnames:" + settings.Mode) ?? [], StringComparer.OrdinalIgnoreCase);
         nameAttempts.Clear(); inventoryAttempts.Clear();
         inventoryDiagnostics = new(store.Read<Dictionary<string, InventoryDiagnostic>>("host-diagnostics:" + settings.Mode) ?? [], StringComparer.OrdinalIgnoreCase);
@@ -88,13 +91,78 @@ public sealed class NetworkManager {
         return ApplyConfigState(d with { Ports = ports });
     }
     private void Merge(Device device, bool observation) {
+        // A read that finishes after its device was removed from the list must not bring it back.
+        if (!settings.Targets.Any(t => t.Address == device.Address)) return;
         if (observation && device.Status == "online" && device.Complete) foreach (var p in device.Ports) Rates(device.Address, p);
         if (observation) foreach (var p in device.Ports)
             PortPolicy.Observe(p, Memory(device.Address, p.IfIndex), clock.GetUtcNow(), device.Status == "online" && device.Complete, TimeSpan.FromSeconds(settings.ScanIntervalSeconds * 2));
         var list = current.Devices.Where(d => d.Address != device.Address).Append(device).OrderBy(d => d.Profile == "router" ? 1 : 0).ThenBy(d => d.Name, StringComparer.Ordinal).ToList();
         current = current with { Devices = list };
         current = current with { Devices = list.Select(Evaluate).ToList(), Topology = BuildTopology(list) };
-        if (observation && device.Status == "online" && device.Complete) DetectNewDevices(current.Devices.First(d => d.Address == device.Address));
+        if (observation && device.Status == "online" && device.Complete) {
+            DetectNewDevices(current.Devices.First(d => d.Address == device.Address));
+            DetectQuarantineLocked(current.Devices.First(d => d.Address == device.Address));
+        }
+    }
+    // Something plugged into a quarantined port: the switch sees its link and MAC in the
+    // isolated VLAN. One alert per connection episode (link up after down); MACs that
+    // appear later in the same episode fill in or extend it. Caller holds sync.
+    private bool DetectQuarantineLocked(Device device) {
+        var now = clock.GetUtcNow(); bool added = false;
+        foreach (var port in device.Ports.Where(p => p.Quarantined)) {
+            var m = Memory(device.Address, port.IfIndex);
+            bool link = port.Oper == "up";
+            var macs = port.Macs.Where(x => x.Vlan is null || x.Vlan == settings.QuarantineVlan).Select(x => x.Address).Distinct().ToList();
+            var fresh = macs.Where(x => !m.QuarantineMacs.Contains(x)).ToList();
+            if (link && !m.QuarantineLink) {
+                var first = fresh.FirstOrDefault() ?? macs.FirstOrDefault() ?? "";
+                m.QuarantineAlertId = Raise(device, port, first, now).Id; added = true;
+                fresh.Remove(first);
+            }
+            foreach (var mac in fresh) {
+                var open = current.Alerts.FindIndex(a => a.Id == m.QuarantineAlertId && a.Mac == "");
+                if (open >= 0) current.Alerts[open] = current.Alerts[open] with { Mac = mac, Vendor = Infrastructure.Oui.Vendor(mac) };
+                else Raise(device, port, mac, now);
+                added = true;
+            }
+            m.QuarantineMacs = m.QuarantineMacs.Union(macs).ToList();
+            m.QuarantineLink = link;
+            // The episode is over when the link is down and the switch has aged the MACs out.
+            if (!link && macs.Count == 0) m.QuarantineMacs = [];
+        }
+        if (added) { store.Save("alerts:" + settings.Mode, current.Alerts); Persist(); }
+        return added;
+    }
+    private DeviceAlert Raise(Device device, Port port, string mac, DateTimeOffset now) {
+        var vendor = mac == "" ? "" : Infrastructure.Oui.Vendor(mac);
+        var alert = new DeviceAlert(++alertSequence, now, device.Address, device.Name, port.Name, port.IfIndex, mac, settings.QuarantineVlan, vendor, "") { Kind = "quarantine" };
+        current.Alerts = current.Alerts.Append(alert).TakeLast(100).ToList();
+        store.Audit("quarantine-connect", device.Address, port.Name, $"Подключение к закрытому порту{(mac != "" ? " · " + mac : "")}{(vendor != "" ? " · " + vendor : "")}", "warning", settings.Mode);
+        return alert;
+    }
+    // Quarantined ports are watched every few seconds with one small request per switch
+    // (link state plus the MAC table of the quarantine VLAN), not with a full poll.
+    public async Task PollQuarantine(CancellationToken ct) {
+        Settings captured; long epoch; List<(Device Device, List<int> Ports)> work;
+        lock (sync) {
+            captured = settings; epoch = revision;
+            work = current.Devices.Where(d => d.Status == "online" && pendingControls.GetValueOrDefault(d.Address) == 0)
+                .Select(d => (d, d.Ports.Where(p => p.Quarantined).Select(p => p.IfIndex).ToList())).Where(x => x.Item2.Count > 0).ToList();
+        }
+        foreach (var (device, ports) in work) {
+            Dictionary<int, PortObservation>? seen;
+            try { seen = await Adapter(captured).ObservePorts(device, ports, captured.QuarantineVlan, captured, ct); }
+            catch (OperationException) { continue; }
+            if (seen is null) continue;
+            lock (sync) {
+                if (revision != epoch || pendingControls.GetValueOrDefault(device.Address) > 0) continue;
+                if (current.Devices.FirstOrDefault(d => d.Address == device.Address) is not { } latest) continue;
+                var updated = latest with { Ports = latest.Ports.Select(p => p.Quarantined && seen.TryGetValue(p.IfIndex, out var o) && o.Oper != "unknown"
+                    ? p with { Oper = o.Oper, Macs = o.Macs.Select(x => new MacEntry(x, captured.QuarantineVlan)).ToList() } : p with { }).ToList() };
+                Merge(updated, false);
+                DetectQuarantineLocked(current.Devices.First(d => d.Address == device.Address));
+            }
+        }
     }
     private void Rates(string address, Port p) {
         var m = Memory(address, p.IfIndex); var now = clock.GetUtcNow();
@@ -123,7 +191,7 @@ public sealed class NetworkManager {
         var ips = current.Devices.SelectMany(d => d.Arp).GroupBy(a => a.Mac, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Ip, StringComparer.OrdinalIgnoreCase);
         bool added = false;
         foreach (var port in device.Ports) {
-            if (!PortPolicy.IsEdgePort(device, port, current.Devices)) continue;
+            if (port.Quarantined || !PortPolicy.IsEdgePort(device, port, current.Devices)) continue;
             var memory = Memory(device.Address, port.IfIndex);
             foreach (var stale in memory.KnownMacs.Where(kv => now - kv.Value > TimeSpan.FromDays(30)).Select(kv => kv.Key).ToList()) memory.KnownMacs.Remove(stale);
             foreach (var mac in port.Macs.Where(m => !infrastructure.Contains(m.Address)).DistinctBy(m => m.Address)) {
@@ -154,6 +222,9 @@ public sealed class NetworkManager {
         ct.ThrowIfCancellationRequested(); NetworkScope.ValidateSettings(next);
         CancellationTokenSource? obsolete = null;
         lock (sync) {
+            // Ports are recognised as closed by their VLAN: changing it would silently "open" them.
+            if (next.QuarantineVlan != settings.QuarantineVlan && current.Devices.Any(d => d.Ports.Any(p => p.Quarantined)))
+                throw new OperationException("Сначала откройте порты, закрытые в карантин: номер VLAN карантина нельзя менять, пока они закрыты.");
             bool reset = settings.Mode != next.Mode || settings.LocalAddress != next.LocalAddress || settings.DiscoveryCidr != next.DiscoveryCidr || !settings.Targets.SequenceEqual(next.Targets);
             bool wakeDiscovery = settings.DiscoveryEnabled != next.DiscoveryEnabled || reset;
             if (reset) {
@@ -164,6 +235,10 @@ public sealed class NetworkManager {
             }
             settings = next with { Targets = next.Targets.ToList() };
             if (reset) LoadModeState();
+            if (discovered.Keys.Where(a => !settings.Targets.Any(t => t.Address == a)).ToList() is { Count: > 0 } gone) {
+                foreach (var a in gone) discovered.Remove(a);
+                store.Save("discovered:" + settings.Mode, discovered);
+            }
             current = current with { Devices = current.Devices.Select(Evaluate).ToList() };
             store.Save("settings", settings); Persist();
             store.Audit("settings", "", "", "Настройки обновлены", "success", settings.Mode);
@@ -218,6 +293,7 @@ public sealed class NetworkManager {
             lock (sync) if (revision == epoch) {
                 current = current with { LastScan = clock.GetUtcNow() };
                 store.Audit("scan", "", "", $"Опрос: {current.Devices.Count(d => d.Status == "online")}/{captured.Targets.Count} устройств доступны", "success", captured.Mode);
+                ForgetStaleLocked();
             }
             List<(string Address, int Index)> candidates;
             lock (sync) candidates = revision == epoch && settings.AutomationEnabled
@@ -263,6 +339,8 @@ public sealed class NetworkManager {
                 var added = found.Where(t => t.Address != settings.LocalAddress && !settings.Targets.Any(old => old.Address == t.Address)).Take(64 - settings.Targets.Count).ToList();
                 if (added.Count > 0) {
                     settings = settings with { Targets = settings.Targets.Concat(added).ToList() }; store.Save("settings", settings);
+                    foreach (var t in added) discovered[t.Address] = clock.GetUtcNow();
+                    store.Save("discovered:" + settings.Mode, discovered);
                     foreach (var t in added) Merge(new() { Address = t.Address, Name = t.Address, Profile = "observe", Status = "unknown" }, false);
                     store.Audit("discovery", "", "", $"Найдено новых устройств: {added.Count}. Профиль наблюдения.", "success", settings.Mode);
                     Signal(PollRequested);
@@ -274,6 +352,84 @@ public sealed class NetworkManager {
             lock (sync) if (revision == epoch) { current = current with { Discovery = current.Discovery with { Running = false, Completed = current.Discovery.Error is null && !lifetime.IsCancellationRequested ? current.Discovery.Total : current.Discovery.Completed, FinishedAt = clock.GetUtcNow(), DurationSeconds = (clock.GetUtcNow() - started).TotalSeconds } }; Persist(); }
             discoveryGate.Release();
         }
+    }
+    // Full rescan of the stand range, including addresses already in the list, so a
+    // changed stand is picked up at once. New switches are added with the observe profile;
+    // listed devices that answer neither discovery nor a read are reported, not removed.
+    public async Task<Rediscovery> Rediscover(CancellationToken ct) {
+        await discoveryGate.WaitAsync(ct);
+        Settings captured; long epoch; CancellationToken scope; var started = clock.GetUtcNow();
+        lock (sync) { captured = settings; epoch = revision; scope = scopeCancellation.Token; }
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, scope);
+        try {
+            if (captured.Mode == "network") NetworkScope.ValidateBinding(captured);
+            int total = NetworkScope.Hosts(captured.DiscoveryCidr).Count(ip => ip != captured.LocalAddress);
+            lock (sync) current = current with { Discovery = new() { Running = true, StartedAt = started, Total = total } };
+            var progress = new InlineProgress(value => { lock (sync) if (revision == epoch) current = current with { Discovery = current.Discovery with { Completed = value } }; });
+            var adapter = Adapter(captured);
+            var found = (await adapter.Discover(captured with { Targets = [] }, progress, lifetime.Token)).Select(t => t.Address).ToHashSet();
+            // A router or an unusual switch may not look like a bridge: a successful read also counts.
+            var missing = new System.Collections.Concurrent.ConcurrentBag<string>();
+            await Parallel.ForEachAsync(captured.Targets.Where(t => !found.Contains(t.Address)), new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = lifetime.Token }, async (t, token) => {
+                try { await adapter.Read(t, captured, token); } catch (OperationException) { missing.Add(t.Address); }
+            });
+            lock (sync) {
+                if (revision != epoch) throw new OperationException("Настройки изменились во время переобнаружения. Запустите его ещё раз.");
+                var now = clock.GetUtcNow();
+                var added = found.Where(a => a != settings.LocalAddress && !settings.Targets.Any(t => t.Address == a)).Order(StringComparer.Ordinal)
+                    .Take(64 - settings.Targets.Count).Select(a => new Target(a)).ToList();
+                if (added.Count > 0) {
+                    settings = settings with { Targets = settings.Targets.Concat(added).ToList() }; store.Save("settings", settings);
+                    foreach (var t in added) discovered[t.Address] = now;
+                    store.Save("discovered:" + settings.Mode, discovered);
+                    foreach (var t in added) Merge(new() { Address = t.Address, Name = t.Address, Profile = "observe", Status = "unknown" }, false);
+                    Signal(PollRequested);
+                }
+                var result = new Rediscovery(now, added.Select(t => t.Address).ToList(), settings.Targets.Where(t => missing.Contains(t.Address)).Select(t => {
+                    var d = current.Devices.FirstOrDefault(d => d.Address == t.Address);
+                    return new MissingDevice(t.Address, d?.Name is { Length: > 0 } n ? n : t.Address, t.Profile, d?.LastSuccess, discovered.ContainsKey(t.Address));
+                }).ToList());
+                current = current with { Rediscovery = result };
+                store.Audit("rediscovery", "", "", $"Переобнаружение {captured.DiscoveryCidr}: новых устройств {added.Count}, не отвечают {result.Missing.Count}", "success", settings.Mode);
+                return result;
+            }
+        } catch (OperationCanceledException) when (lifetime.IsCancellationRequested && !ct.IsCancellationRequested) {
+            throw new OperationException("Переобнаружение прервано: изменились настройки.");
+        } catch (OperationException ex) {
+            lock (sync) if (revision == epoch) current = current with { Discovery = current.Discovery with { Error = ex.Message } };
+            throw;
+        } finally {
+            lock (sync) if (revision == epoch) { current = current with { Discovery = current.Discovery with { Running = false, FinishedAt = clock.GetUtcNow(), DurationSeconds = (clock.GetUtcNow() - started).TotalSeconds } }; Persist(); }
+            discoveryGate.Release();
+        }
+    }
+    public void DismissRediscovery() { lock (sync) { current = current with { Rediscovery = null }; Persist(); } }
+    public void RemoveDevices(IReadOnlyCollection<string> addresses) {
+        if (addresses.Count == 0 || addresses.Count > 64) throw new OperationException("Укажите от 1 до 64 устройств.");
+        lock (sync) if (RemoveLocked(addresses, "Убрано из списка вручную") == 0) throw new OperationException("Этих устройств нет в списке.");
+    }
+    private int RemoveLocked(IReadOnlyCollection<string> addresses, string reason) {
+        var set = addresses.ToHashSet();
+        var removed = settings.Targets.Where(t => set.Contains(t.Address)).Select(t => t.Address).ToList();
+        if (removed.Count == 0) return 0;
+        settings = settings with { Targets = settings.Targets.Where(t => !set.Contains(t.Address)).ToList() };
+        foreach (var a in removed) { discovered.Remove(a); backoff.Remove(a); }
+        var list = current.Devices.Where(d => !set.Contains(d.Address)).ToList();
+        current = current with { Devices = list, Rediscovery = current.Rediscovery is { } r ? r with { Missing = r.Missing.Where(m => !set.Contains(m.Address)).ToList() } : null };
+        current = current with { Devices = list.Select(Evaluate).ToList(), Topology = BuildTopology(list) };
+        store.Save("settings", settings); store.Save("discovered:" + settings.Mode, discovered); Persist();
+        store.Audit("remove-device", string.Join(", ", removed), "", reason, "success", settings.Mode);
+        return removed.Count;
+    }
+    // Devices found by discovery and never given a profile are forgotten when they have not
+    // answered for ForgetDiscoveredHours. Devices the user listed or profiled stay.
+    private void ForgetStaleLocked() {
+        if (settings.ForgetDiscoveredHours <= 0) return;
+        var now = clock.GetUtcNow(); var limit = TimeSpan.FromHours(settings.ForgetDiscoveredHours);
+        var stale = settings.Targets.Where(t => t.Profile == "observe" && discovered.TryGetValue(t.Address, out var added) && now - added > limit &&
+            current.Devices.FirstOrDefault(d => d.Address == t.Address) is not { Status: "online" } &&
+            now - (current.Devices.FirstOrDefault(d => d.Address == t.Address)?.LastSuccess ?? added) > limit).Select(t => t.Address).ToList();
+        if (stale.Count > 0) RemoveLocked(stale, $"Найдено поиском и не отвечает дольше {settings.ForgetDiscoveredHours} ч");
     }
     public Task Write(string address, int index, bool open, CancellationToken ct, bool confirmActive = false) => WriteInternal(address, index, open, false, confirmActive, ct);
     private async Task WriteInternal(string address, int index, bool open, bool automatic, bool confirmActive, CancellationToken ct) {
@@ -290,36 +446,80 @@ public sealed class NetworkManager {
         try { poll?.Cancel(); } catch (ObjectDisposedException) { }
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, scope);
         var gate = commandGates.GetOrAdd(address, _ => new(1, 1));
-        bool held = false, attempted = false; Device? fresh = null;
+        bool held = false, attempted = false, succeeded = false; Device? fresh = null;
         try {
             await gate.WaitAsync(lifetime.Token); held = true;
             var target = captured.Targets.FirstOrDefault(t => t.Address == address) ?? throw new OperationException("Устройство отсутствует в списке стенда.");
-            fresh = await Adapter(captured).Read(target, captured, lifetime.Token);
+            var adapter = Adapter(captured);
+            // Manual command, fast path: neighbours, MACs and VLANs come from the last poll
+            // (at most two poll intervals old); the port's own admin/link state is read now
+            // with one request. Automation and stale data still take a full read.
+            Device? recent = null;
+            if (!automatic) lock (sync) recent = current.Devices.FirstOrDefault(d => d.Address == address) is { Status: "online", Complete: true, LastSuccess: { } seen } known &&
+                clock.GetUtcNow() - seen < TimeSpan.FromSeconds(Math.Max(captured.ScanIntervalSeconds * 2, 120)) && known.Ports.Any(p => p.IfIndex == index) ? known : null;
+            (string Admin, string Oper)? live = null;
+            if (recent is not null) { try { live = await adapter.ReadPortState(recent, index, captured, lifetime.Token); } catch (OperationException) { live = null; } }
+            fresh = live is { Admin: not "unknown", Oper: not "unknown" } state
+                ? WithPortState(recent!, index, state.Admin, state.Oper)
+                : await adapter.Read(target, captured, lifetime.Token);
             var port = fresh.Ports.FirstOrDefault(p => p.IfIndex == index) ?? throw new OperationException("Порт не найден в свежем опросе.");
             label = port.Name;
+            // Quarantine moves one untagged VLAN. A port that also carries tagged VLANs (an IP phone
+            // with a voice VLAN) would keep them, so such a port is closed by shutdown instead.
+            bool quarantine = !open && captured.ClosePortMode == "quarantine" && port.TaggedVlans.Count == 0;
+            int quarantineVlan = captured.QuarantineVlan; int? releaseTo = null;
             lock (sync) {
                 if (revision != epoch) throw new OperationException("Подключение изменилось. Повторите команду.");
                 PortPolicy.Evaluate(fresh, port, Memory(address, index), settings, clock.GetUtcNow(), current.Devices);
+                if (!open && port.Quarantined) throw new OperationException("Порт уже закрыт (карантин).");
+                if (open && port.Quarantined) releaseTo = Memory(address, index).OriginalVlan ??
+                    throw new OperationException("Неизвестно, в каком VLAN был порт до карантина. Верните порт в нужный VLAN на самом свиче.");
                 if (!open && !port.ManualAllowed) throw new OperationException("Порт защищён: " + port.ManualBlockReason);
                 if (automatic && (!settings.AutomationEnabled || settings.AutomationDryRun || !port.Candidate)) throw new OperationException("Порт больше не соответствует условиям автоматики.");
                 if (!automatic && !open && port.Oper == "up" && !confirmActive) throw new OperationException("На порту активное подключение. Подтвердите отключение подключённых устройств.", "confirmation_required");
                 if (!(target.Profile == "dlink1210" && fresh.Model.Contains("DGS-1210-10/ME", StringComparison.OrdinalIgnoreCase) || target.Profile == "dlink1250" && fresh.Model.Contains("DGS-1250-28X", StringComparison.OrdinalIgnoreCase))) throw new OperationException("Профиль не соответствует модели устройства.");
                 if (!fresh.Complete || fresh.Status != "online") throw new OperationException("Нет свежих полных данных устройства.");
                 if (captured.Mode == "network" && !settings.NetworkWritesEnabled) throw new OperationException("Разрешите управление портами в настройках.");
+                if (quarantine && port.Admin == "down") throw new OperationException("Порт уже отключён.");
+                if (quarantine && (port.Pvid is not { } pvid || pvid == quarantineVlan)) throw new OperationException("Свич не сообщил VLAN порта. Обновите данные и повторите.");
                 if (open) { var m = Memory(address, index); m.ManualUntil = clock.GetUtcNow().AddMinutes(settings.ManualOpenGraceMinutes); Reset(m); Persist(); }
             }
-            store.Audit(action, address, label, automatic ? "Повторно подтверждён простой" : confirmActive ? "Подтверждено отключение занятого порта" : "Ручная команда", "pending", captured.Mode);
+            var how = quarantine ? $" · карантин VLAN {quarantineVlan} (был VLAN {port.Pvid})" : releaseTo is { } back ? $" · из карантина в VLAN {back}" :
+                !open && captured.ClosePortMode == "quarantine" ? " · отключением: на порту есть VLAN с тегом" : "";
+            store.Audit(action, address, label, (automatic ? "Повторно подтверждён простой" : confirmActive ? "Подтверждено отключение занятого порта" : "Ручная команда") + how, "pending", captured.Mode);
             attempted = true;
-            await Adapter(captured).SetAdmin(fresh, port, open, captured, lifetime.Token);
-            var verified = await Adapter(captured).Read(target, captured, lifetime.Token);
-            if (verified.Ports.FirstOrDefault(p => p.IfIndex == index)?.Admin != (open ? "up" : "down")) throw new OperationException("Свич не подтвердил требуемое состояние порта.");
-            lock (sync) if (revision == epoch) { Reset(Memory(address, index)); MarkConfig(address, true, null); Merge(verified, false); }
-            store.Audit(action, address, label, automatic ? "Длительный простой" : "Состояние подтверждено свичом", "success", captured.Mode);
-            Finish("success", null);
-            if (captured.SaveConfigAfterChange && !AdminLoginRejected) {
-                // The port change itself succeeded; a failed save stays visible as "unsaved".
-                try { await SaveConfigLocked(verified, captured, epoch, true, lifetime.Token); } catch (OperationException) { }
+            var verified = fresh;
+            if (quarantine) {
+                var from = port.Pvid!.Value;
+                // Remembered before the switch is touched, so a half-done move can still be undone.
+                lock (sync) { Memory(address, index).OriginalVlan = from; Persist(); }
+                await adapter.EnsureVlan(fresh, quarantineVlan, "quarantine", captured, lifetime.Token);
+                await adapter.MoveAccessPort(fresh, port, from, quarantineVlan, captured, lifetime.Token);
+                verified = WithPortVlan(fresh, index, quarantineVlan);
+                // What is plugged in right now is the baseline: only a new connection raises an alert.
+                lock (sync) { var m = Memory(address, index); m.QuarantineLink = port.Oper == "up"; m.QuarantineMacs = port.Macs.Select(x => x.Address).Distinct().ToList(); m.QuarantineAlertId = null; }
+            } else {
+                if (releaseTo is { } to) {
+                    await adapter.MoveAccessPort(fresh, port, quarantineVlan, to, captured, lifetime.Token);
+                    verified = WithPortVlan(fresh, index, to);
+                    lock (sync) { var m = Memory(address, index); m.OriginalVlan = null; m.QuarantineLink = false; m.QuarantineMacs = []; m.QuarantineAlertId = null; }
+                }
+                // Shutdown close, or open of a disabled port (a port can be both quarantined and disabled).
+                if (releaseTo is null || port.Admin != "up") {
+                    await adapter.SetAdmin(verified, port, open, captured, lifetime.Token);
+                    // Confirm with one read of the port; the full picture follows in a background poll.
+                    var after = await adapter.ReadPortState(verified, index, captured, lifetime.Token);
+                    verified = after is { } confirmed ? WithPortState(verified, index, confirmed.Admin, confirmed.Oper) : await adapter.Read(target, captured, lifetime.Token);
+                    if (verified.Ports.FirstOrDefault(p => p.IfIndex == index)?.Admin != (open ? "up" : "down")) throw new OperationException("Свич не подтвердил требуемое состояние порта.");
+                }
             }
+            lock (sync) if (revision == epoch) { Reset(Memory(address, index)); MarkConfig(address, true, null); Merge(verified, false); }
+            store.Audit(action, address, label, (automatic ? "Длительный простой" : "Состояние подтверждено свичом") + how, "success", captured.Mode);
+            Finish("success", null);
+            succeeded = true;
+            // The port change itself succeeded; the save runs in the background and a failed
+            // save stays visible as "unsaved". Several changes in a row share one save.
+            if (captured.SaveConfigAfterChange && !AdminLoginRejected) ScheduleSave(address);
         } catch (Exception ex) when (ex is OperationException or OperationCanceledException) {
             var message = ex is OperationCanceledException ? "Команда прервана. Обновите состояние порта." : ex.Message;
             lock (sync) if (revision == epoch) {
@@ -331,9 +531,50 @@ public sealed class NetworkManager {
         } finally {
             if (held) gate.Release();
             lock (sync) { pendingControls[address]--; Persist(); }
+            // A link takes a few seconds to come up after "open": refresh MACs and link then.
+            if (succeeded) _ = PollSoon(TimeSpan.FromSeconds(3));
         }
         void Finish(string status, string? error) { lock (sync) current = current with { Commands = current.Commands.Select(c => ReferenceEquals(c, command) ? c with { Status = status, Error = error } : c).ToList() }; }
     }
+    private static Device WithPortVlan(Device device, int index, int vlan) =>
+        device with { Ports = device.Ports.Select(p => p.IfIndex == index ? p with { Pvid = vlan, UntaggedVlans = [vlan], TaggedVlans = [], Macs = p.Macs.Select(m => m with { Vlan = vlan }).ToList() } : p with { }).ToList() };
+    private static Device WithPortState(Device device, int index, string admin, string oper) =>
+        device with { Ports = device.Ports.Select(p => p.IfIndex == index ? p with { Admin = admin, Oper = oper } : p with { }).ToList() };
+    private async Task PollSoon(TimeSpan delay) {
+        await Task.Delay(delay);
+        lock (sync) forcePoll = true;
+        Signal(PollRequested);
+    }
+    // Background config saves: one per device, started after a short pause so that a
+    // series of port changes ends with a single save.
+    private static readonly TimeSpan SaveDelay = TimeSpan.FromSeconds(1.5);
+    private readonly HashSet<string> savesQueued = [];
+    private readonly List<Task> saveTasks = [];
+    private void ScheduleSave(string address) {
+        lock (sync) {
+            if (!savesQueued.Add(address)) return; // a save that has not started yet covers this change
+            saveTasks.RemoveAll(t => t.IsCompleted);
+            saveTasks.Add(Task.Run(() => SaveInBackground(address)));
+        }
+    }
+    private async Task SaveInBackground(string address) {
+        await Task.Delay(SaveDelay);
+        Settings captured; long epoch; CancellationToken scope; Device? device;
+        lock (sync) {
+            captured = settings; epoch = revision; scope = scopeCancellation.Token;
+            device = current.Devices.FirstOrDefault(d => d.Address == address);
+            // Changes made from here on schedule their own save.
+            savesQueued.Remove(address);
+        }
+        if (device is null || !captured.SaveConfigAfterChange || AdminLoginRejected) return;
+        var gate = commandGates.GetOrAdd(address, _ => new(1, 1));
+        try {
+            await gate.WaitAsync(scope);
+            try { await SaveConfigLocked(device, captured, epoch, true, scope); } finally { gate.Release(); }
+        } catch (Exception ex) when (ex is OperationException or OperationCanceledException) { }
+    }
+    // Completes when the background saves scheduled so far have finished.
+    public Task FlushSaves() { lock (sync) return Task.WhenAll(saveTasks.ToList()); }
     public async Task SaveConfig(string address, CancellationToken ct) {
         Settings captured; long epoch; CancellationToken scope; Device? device;
         lock (sync) { captured = settings; epoch = revision; scope = scopeCancellation.Token; device = current.Devices.FirstOrDefault(d => d.Address == address); }
@@ -576,7 +817,17 @@ public sealed class NetworkManager {
     private sealed class InlineProgress(Action<int> report) : IProgress<int> { public void Report(int value) => report(value); }
 }
 public sealed class ScanWorker(NetworkManager manager, ILogger<ScanWorker> logger) : BackgroundService {
-    protected override Task ExecuteAsync(CancellationToken token) => Task.WhenAll(Loop(false, token), Loop(true, token));
+    protected override Task ExecuteAsync(CancellationToken token) => Task.WhenAll(Loop(false, token), Loop(true, token), Quarantine(token));
+    // Closed (quarantined) ports are checked every 3 seconds so a connection is reported fast.
+    private async Task Quarantine(CancellationToken token) {
+        while (!token.IsCancellationRequested) {
+            try { await manager.PollQuarantine(token); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
+            catch (Exception ex) { logger.LogError(ex, "Ошибка наблюдения за закрытыми портами"); }
+            try { await Task.Delay(TimeSpan.FromSeconds(3), token); }
+            catch (OperationCanceledException) { break; }
+        }
+    }
     private async Task Loop(bool discovery, CancellationToken token) {
         var signal = discovery ? manager.DiscoveryRequested : manager.PollRequested;
         while (!token.IsCancellationRequested) {

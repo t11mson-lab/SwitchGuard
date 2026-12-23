@@ -20,9 +20,9 @@ public sealed class SecurityTests {
         var manager=new NetworkManager(store,demo,new(new(store)),adapterOverride:adapter);
         await manager.Configure(manager.Settings with {SaveConfigAfterChange=true},default);
         await manager.Scan(default);
-        await manager.Write("172.30.99.12",510,true,default);
+        await manager.Write("172.30.99.12",510,true,default);await manager.FlushSaves();
         Assert.True(manager.AdminLoginRejected);Assert.Equal(1,adapter.Saves);
-        await manager.Write("172.30.99.12",502,false,default);
+        await manager.Write("172.30.99.12",502,false,default);await manager.FlushSaves();
         Assert.Equal(1,adapter.Saves);
         var restarted=new NetworkManager(store,demo,new(new(store)),adapterOverride:adapter);
         Assert.True(restarted.AdminLoginRejected);
