@@ -65,6 +65,7 @@ app.MapGet("/api/clients", (NetworkManager m) => m.Clients());
 app.MapGet("/api/export", (NetworkManager m, Store s) => Results.File(JsonSerializer.SerializeToUtf8Bytes(new { exportedAt = DateTimeOffset.UtcNow, state = m.Snapshot, audit = s.AuditLog(1000) }, Store.Json), "application/json", "switchguard-report.json"));
 app.MapPost("/api/discovery/rescan", async (NetworkManager m, CancellationToken ct) => Results.Ok(await m.Rediscover(ct)));
 app.MapPost("/api/discovery/dismiss", (NetworkManager m) => { m.DismissRediscovery(); return Results.Ok(m.Snapshot); });
+app.MapPost("/api/devices/rename", async (RenameRequest request, NetworkManager m, CancellationToken ct) => { await m.RenameDevice(request.Address, request.Name, ct); return Results.Ok(m.Snapshot); });
 app.MapPost("/api/devices/remove", (RemoveDevicesRequest request, NetworkManager m) => { m.RemoveDevices(request.Addresses ?? []); return Results.Ok(m.Snapshot); });
 app.MapGet("/api/consoles", (ConsoleService c) => c.Targets());
 app.MapPost("/api/consoles/probe", async (ConsoleService c, CancellationToken ct) => Results.Ok(await c.Probe(ct)));
@@ -92,3 +93,4 @@ record AlertAck(long? Id);
 public partial class Program;
 
 record ClientInventoryRequest(string Mac);
+record RenameRequest(string Address, string Name);

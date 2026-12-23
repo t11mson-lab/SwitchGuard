@@ -100,3 +100,5 @@ tr.console-active td{background:var(--green-bg)}
 .violet{background:#a78bfa}
 .alert-dot.quarantine{background:var(--red)}
 .quarantine-card{border-color:var(--red)}
+.card-tools .rename-button{margin-left:auto;font-size:13px}
+.rename-hint{display:block;margin-top:14px;line-height:1.6}

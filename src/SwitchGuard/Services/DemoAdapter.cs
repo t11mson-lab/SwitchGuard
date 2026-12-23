@@ -50,6 +50,11 @@ public sealed class DemoAdapter : IDeviceAdapter {
         var p = d.Ports.FirstOrDefault(p => p.IfIndex == ifIndex) ?? throw new OperationException("Порт не найден.");
         return Task.FromResult<(string, string)?>((p.Admin, p.Oper));
     } }
+    public Task SetSystemName(Device device, string name, Settings settings, CancellationToken ct) { lock (sync) {
+        if (!devices.TryGetValue(device.Address, out var d)) throw new OperationException("Устройство не найдено.");
+        devices[device.Address] = d with { Name = name };
+        Save(); return Task.CompletedTask;
+    } }
     public Task EnsureVlan(Device device, int vlan, string name, Settings settings, CancellationToken ct) => Task.CompletedTask;
     public Task MoveAccessPort(Device device, Port port, int from, int to, Settings settings, CancellationToken ct) { lock (sync) {
         var ports = devices[device.Address].Ports; var i = ports.FindIndex(p => p.IfIndex == port.IfIndex);

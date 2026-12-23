@@ -12,6 +12,8 @@ public interface IDeviceAdapter {
     // Admin and link state of one port in a single request, for fast port commands.
     // null: the adapter cannot do it and the caller falls back to a full Read.
     Task<(string Admin, string Oper)?> ReadPortState(Device device, int ifIndex, Settings settings, CancellationToken ct) => Task.FromResult<(string, string)?>(null);
+    // Writes the device's own system name (SNMPv2-MIB sysName.0).
+    Task SetSystemName(Device device, string name, Settings settings, CancellationToken ct) => throw new OperationException("Переименование не поддерживается для этого устройства.");
     // Quarantine: create the isolated VLAN, move an access port between VLANs, and watch
     // quarantined ports (link and MACs learned in the quarantine VLAN).
     Task EnsureVlan(Device device, int vlan, string name, Settings settings, CancellationToken ct) => throw new OperationException("Закрытие через карантинный VLAN не поддерживается для этого устройства.");
@@ -176,6 +178,19 @@ public sealed class SnmpAdapter(CredentialStore credentials, Func<string, Settin
         if (!settings.NetworkWritesEnabled) throw new OperationException("Изменение реальных портов выключено в настройках.");
         if (credentials.Read().WriteCommunity == "" && clientFactory is null) throw new OperationException("Не задана SNMP community для записи.");
         return new(Client(device.Address, settings), Client(device.Address, settings, true));
+    }
+    public async Task SetSystemName(Device device, string name, Settings settings, CancellationToken ct) {
+        if (!settings.NetworkWritesEnabled) throw new OperationException("Разрешите изменение реальных устройств в настройках.");
+        if (credentials.Read().WriteCommunity == "" && clientFactory is null) throw new OperationException("Не задана SNMP community для записи.");
+        const string SysName = "1.3.6.1.2.1.1.5.0";
+        try { await Client(device.Address, settings, true).Set([new(new ObjectIdentifier(SysName), new OctetString(name))], ct); }
+        catch (OperationException ex) {
+            throw new OperationException(device.Profile == "router"
+                ? "MikroTik не принял имя по SNMP (обычно запись SNMP на нём выключена). Задайте имя в его терминале: /system identity set name=" + name
+                : "Свич не принял новое имя: " + ex.Message);
+        }
+        var check = await Client(device.Address, settings).Get([SysName], ct);
+        if (check.Count == 0 || SnmpClient.Text(check[0].Data) != name) throw new OperationException("Свич ответил, но имя не изменилось.");
     }
     public Task EnsureVlan(Device device, int vlan, string name, Settings settings, CancellationToken ct) => Vlans(device, settings).EnsureVlan(vlan, name, ct);
     public Task MoveAccessPort(Device device, Port port, int from, int to, Settings settings, CancellationToken ct) => Vlans(device, settings).MoveAccessPort(port.IfIndex, from, to, ct);

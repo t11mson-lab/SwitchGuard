@@ -403,6 +403,31 @@ public sealed class NetworkManager {
             discoveryGate.Release();
         }
     }
+    // Renames the device itself (sysName), so the name is the same in this program, on the
+    // topology, in the neighbours' LLDP tables and in the device CLI.
+    public async Task RenameDevice(string address, string name, CancellationToken ct) {
+        name = (name ?? "").Trim();
+        if (name.Length is < 1 or > 32 || !name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.'))
+            throw new OperationException("Имя: 1–32 символа, латиница, цифры, дефис, точка или подчёркивание, без пробелов.");
+        Settings captured; long epoch; CancellationToken scope; Device? device;
+        lock (sync) { captured = settings; epoch = revision; scope = scopeCancellation.Token; device = current.Devices.FirstOrDefault(d => d.Address == address); }
+        if (device is null || !captured.Targets.Any(t => t.Address == address)) throw new OperationException("Устройство не найдено.");
+        if (captured.Mode == "network" && !captured.NetworkWritesEnabled) throw new OperationException("Разрешите изменение реальных устройств в настройках.");
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, scope);
+        var gate = commandGates.GetOrAdd(address, _ => new(1, 1));
+        await gate.WaitAsync(lifetime.Token);
+        try {
+            try { await Adapter(captured).SetSystemName(device, name, captured, lifetime.Token); }
+            catch (OperationException ex) { store.Audit("rename", address, "", ex.Message, "failed", captured.Mode); throw; }
+            lock (sync) if (revision == epoch && current.Devices.FirstOrDefault(d => d.Address == address) is { } latest) {
+                MarkConfig(address, true, null);
+                Merge(latest with { Name = name }, false);
+                Persist();
+            }
+            store.Audit("rename", address, "", $"Имя устройства: {device.Name} → {name}", "success", captured.Mode);
+        } finally { gate.Release(); }
+        if (captured.SaveConfigAfterChange && !AdminLoginRejected && SnmpAdapter.SaveCommand(device) is not null) ScheduleSave(address);
+    }
     public void DismissRediscovery() { lock (sync) { current = current with { Rediscovery = null }; Persist(); } }
     public void RemoveDevices(IReadOnlyCollection<string> addresses) {
         if (addresses.Count == 0 || addresses.Count > 64) throw new OperationException("Укажите от 1 до 64 устройств.");

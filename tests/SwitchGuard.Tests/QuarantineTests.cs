@@ -231,3 +231,21 @@ public sealed class QuarantineManagerTests {
         Assert.Throws<OperationException>(() => NetworkScope.ValidateSettings(new Settings { ClosePortMode = "off" }));
     }
 }
+
+public sealed class RenameTests {
+    [Fact] public async Task DeviceIsRenamedOnTheDeviceAndEverywhereInTheProgram() {
+        var store = new Store(Path.Combine(Path.GetTempPath(), "switchguard-tests", Guid.NewGuid().ToString("N")));
+        var demo = new DemoAdapter(store);
+        var m = new NetworkManager(store, demo, new(new(store)), new ManualClock());
+        await m.Scan(default);
+        await m.RenameDevice("172.30.99.11", "SW1-1210", default);
+        Assert.Equal("SW1-1210", m.Snapshot.Devices.Single(d => d.Address == "172.30.99.11").Name);
+        Assert.True(m.Snapshot.Devices.Single(d => d.Address == "172.30.99.11").UnsavedChanges);
+        await m.Scan(default); // the device itself now reports the new name
+        Assert.Equal("SW1-1210", m.Snapshot.Devices.Single(d => d.Address == "172.30.99.11").Name);
+        Assert.Contains(m.Snapshot.Topology.Nodes, n => n.Label == "SW1-1210");
+        Assert.Contains(store.AuditLog(), e => e.Action == "rename" && e.Result == "success");
+        await Assert.ThrowsAsync<OperationException>(() => m.RenameDevice("172.30.99.11", "имя с пробелом", default));
+        await Assert.ThrowsAsync<OperationException>(() => m.RenameDevice("172.30.99.200", "X", default));
+    }
+}
