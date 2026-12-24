@@ -89,6 +89,9 @@ public sealed class TrafficTests {
         Assert.False(CableDiagnostics.Describe(d, fast, true, [new(1, "ok", 15), new(2, "ok", 15), new(3, "open", 15), new(4, "open", 15)], "t").Fault);
         var shortPair = CableDiagnostics.Describe(d, gig, true, [new(1, "ok", 15), new(2, "short", 3), new(3, "ok", 15), new(4, "ok", 15)], "t");
         Assert.True(shortPair.Fault); Assert.Contains("пара 2 — замыкание на 3 м", shortPair.Summary);
+        // DGS-1250 port 8 on the stand, a patch cord plugged in at one end only.
+        var dangling = CableDiagnostics.Describe(d, gig with { Oper = "down" }, false, [new(1, "open", 4), new(2, "open", 4), new(3, "open", 5), new(4, "open", 3)], "t");
+        Assert.False(dangling.Fault); Assert.Contains("на другом конце нет устройства", dangling.Summary); Assert.Contains("на 4 м", dangling.Summary);
     }
     [Fact] public void TelegramSettingsAreValidated() {
         var s = new Settings();

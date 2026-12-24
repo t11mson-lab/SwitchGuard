@@ -60,7 +60,7 @@ public sealed partial class NetworkManager {
         if (errors.Sum(x => x.Count) is var count && count >= settings.ErrorThreshold)
             Add("errors", "error", $"Ошибки приёма: {count} за 5 мин — проверьте кабель и разъёмы", errors.Min(x => x.At));
         var downs = m.LinkChanges.Count / 2;
-        if (m.LinkChanges.Count >= 6) Add("flaps", "error", $"Линк пропадал {downs} раз за 10 мин — плохой контакт или кабель", m.LinkChanges.Min());
+        if (m.LinkChanges.Count >= 6) Add("flaps", "error", $"Линк пропадал {downs} {Times(downs)} за 10 мин — плохой контакт или кабель", m.LinkChanges.Min());
         if (p.Oper == "up" && m.LastDuplex == "half") Add("duplex", "warning", "Полудуплекс — сбой согласования или повреждённый кабель", now);
         if (p.Oper == "up" && p.SpeedMbps == 10) Add("speed", "warning", "Линк всего 10 Мбит/с — проверьте кабель", now);
         if (cableTests.GetValueOrDefault(PortKey(d.Address, p.IfIndex)) is { Fault: true } test) Add("cable", "error", "Тест кабеля: " + test.Summary, test.At);
@@ -92,6 +92,7 @@ public sealed partial class NetworkManager {
             if (kinds.Count > 0) activeIssues[key] = kinds; else activeIssues.Remove(key);
         }
     }
+    private static string Times(int n) => n % 10 is >= 2 and <= 4 && n % 100 is < 12 or > 14 ? "раза" : "раз";
     public static string Rate(long? bps) {
         if (bps is not { } v) return "—";
         string[] units = ["бит/с", "Кбит/с", "Мбит/с", "Гбит/с"]; double x = v; int u = 0;

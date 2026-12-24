@@ -36,6 +36,13 @@ public static class CableDiagnostics {
     public static async Task<CableTest> Run(Device device, Port port, SnmpClient read, SnmpClient write, CancellationToken ct, TimeSpan? timeout = null, TimeSpan? step = null) {
         var layout = For(device) ?? throw new OperationException("Проверка кабеля поддерживается на коммутаторах D-Link DGS-1210 и DGS-1250.");
         if (port.IfType != 6) throw new OperationException("Проверка кабеля доступна только на медных Ethernet-портах.");
+        // A short cable with nothing at the far end sometimes reads as "no cable" (DGS-1250 port 8 on the
+        // stand alternated between "open at 3–5 m" and "no cable"): up to three tries before saying "empty".
+        var result = await Once(layout, device, port, read, write, ct, timeout, step);
+        for (int attempt = 2; attempt <= 3 && !result.LinkUp && result.Pairs.All(p => p.Status == "no-cable"); attempt++) result = await Once(layout, device, port, read, write, ct, timeout, step);
+        return result;
+    }
+    private static async Task<CableTest> Once(Layout layout, Device device, Port port, SnmpClient read, SnmpClient write, CancellationToken ct, TimeSpan? timeout, TimeSpan? step) {
         var index = port.IfIndex;
         string Oid(int column) => $"{layout.ResultTable}.{column}.{index}";
         async Task Start(int value) => await write.Set([new(new ObjectIdentifier($"{layout.StartOid}.{index}"), new Integer32(value))], ct);
@@ -80,8 +87,9 @@ public static class CableDiagnostics {
         else if (pairs.All(p => p.Status is "not-tested" or "unknown" or "count" or "other")) { summary = "Свич не смог определить состояние пар. Повторите проверку."; fault = false; }
         else if (bad.Count == 0) { summary = "Кабель исправен" + (length is { } l ? $", длина около {l} м." : linkUp ? " (на работающем линке свич длину не измеряет)." : "."); fault = false; }
         else if (linkUp && bad.All(p => p.Pair >= 3) && port.SpeedMbps <= 100) { summary = $"Линк {port.SpeedMbps} Мбит/с работает по парам 1–2; пары 3–4 не задействованы (так бывает с 4-жильным кабелем)."; fault = false; }
-        else if (!linkUp && bad.All(p => p.Status == "open") && bad.Count == pairs.Count && bad.Select(p => p.LengthM).Distinct().Count() == 1 && bad[0].LengthM is { } far) {
-            summary = $"Кабель подключён, но на другом конце нет устройства (или оно выключено): все пары открыты на {far} м."; fault = false; }
+        else if (!linkUp && bad.All(p => p.Status == "open") && bad.Count == pairs.Count && bad.All(p => p.LengthM is not null) && bad.Max(p => p.LengthM!.Value) - bad.Min(p => p.LengthM!.Value) <= 3) {
+            // All four pairs end at about the same distance: the cable is whole, nothing is plugged in at the far end.
+            summary = $"Кабель подключён, но на другом конце нет устройства (или оно выключено): все пары открыты на {(int)Math.Round(bad.Average(p => p.LengthM!.Value))} м."; fault = false; }
         else {
             summary = "Неисправность: " + string.Join("; ", bad.Select(p => $"пара {p.Pair} — {Names.GetValueOrDefault(p.Status, p.Status)}{(p.LengthM is { } m ? $" на {m} м" : "")}")) + ". Переобожмите разъём или замените кабель.";
             fault = true;
