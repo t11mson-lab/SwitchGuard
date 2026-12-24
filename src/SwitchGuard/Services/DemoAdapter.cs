@@ -67,6 +67,28 @@ public sealed class DemoAdapter : IDeviceAdapter {
         return Task.FromResult<Dictionary<int, PortObservation>?>(ifIndexes.ToDictionary(i => i, i => d.Ports.FirstOrDefault(p => p.IfIndex == i) is { } p
             ? new PortObservation(p.Oper, p.Macs.Select(m => m.Address).Distinct().ToList()) : new PortObservation("unknown", [])));
     } }
+    // Demo load: traffic on active ports; LAB-SW2 port 15 (office PC) has a bad cable and collects CRC errors.
+    public Task<Dictionary<int, PortCounters>?> ReadCounters(Device device, IReadOnlyCollection<int> ifIndexes, Settings settings, CancellationToken ct) { lock (sync) {
+        if (!devices.TryGetValue(device.Address, out var d) || d.Status == "offline") throw new OperationException("Имитация потери связи со свичом.");
+        var result = new Dictionary<int, PortCounters>();
+        for (int i = 0; i < d.Ports.Count; i++) {
+            var p = d.Ports[i]; if (!ifIndexes.Contains(p.IfIndex)) continue;
+            if (p is { Admin: "up", Oper: "up" }) {
+                var busy = p.Number == 1 && d.Profile == "dlink1250";
+                d.Ports[i] = p = p with { InOctets = p.InOctets + Random.Shared.Next(busy ? 1_000_000_000 : 2_000_000, busy ? 1_200_000_000 : 40_000_000), OutOctets = p.OutOctets + Random.Shared.Next(500_000, 9_000_000),
+                    InErrors = p.InErrors + (d.Profile == "dlink1250" && p.Number == 15 ? Random.Shared.Next(2, 9) : 0) };
+            }
+            result[p.IfIndex] = new(p.InOctets, p.OutOctets, p.InErrors, p.OutErrors, p.Oper, p.InErrors, p.Oper == "up" ? "full" : "");
+        }
+        return Task.FromResult<Dictionary<int, PortCounters>?>(result);
+    } }
+    public async Task<CableTest> TestCable(Device device, Port port, Settings settings, CancellationToken ct) {
+        await Task.Delay(TimeSpan.FromMilliseconds(600), ct);
+        List<CablePair> pairs = port.Oper == "up"
+            ? device.Profile == "dlink1250" && port.Number == 15 ? [new(1, "ok", 23), new(2, "open", 7), new(3, "ok", 23), new(4, "ok", 24)] : [new(1, "ok", 12), new(2, "ok", 12), new(3, "ok", 13), new(4, "ok", 12)]
+            : port.Number is { } n && n % 3 == 0 ? [new(1, "open", 4), new(2, "open", 4), new(3, "open", 4), new(4, "open", 4)] : [new(1, "no-cable", null), new(2, "no-cable", null), new(3, "no-cable", null), new(4, "no-cable", null)];
+        return CableDiagnostics.Describe(device, port, port.Oper == "up", pairs, "Демо");
+    }
     public Task<List<Target>> Discover(Settings settings, CancellationToken ct) => Task.FromResult(devices.Keys.Where(ip => !settings.Targets.Any(t => t.Address == ip)).Select(ip => new Target(ip)).ToList());
     public void SetLink(string address, int index, bool up) { lock (sync) {
         var p = devices[address].Ports.Single(p => p.IfIndex == index);

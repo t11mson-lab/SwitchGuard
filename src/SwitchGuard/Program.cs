@@ -19,6 +19,8 @@ builder.Services.AddSingleton<Store>(); builder.Services.AddSingleton<Credential
 builder.Services.AddSingleton<DemoAdapter>(); builder.Services.AddSingleton<SnmpAdapter>(); builder.Services.AddSingleton<NetworkManager>();
 builder.Services.AddSingleton<ConsoleService>();
 builder.Services.AddHostedService<ScanWorker>();
+builder.Services.AddSingleton<TelegramNotifier>(sp => new(sp.GetRequiredService<NetworkManager>(), sp.GetRequiredService<CredentialStore>(), sp.GetRequiredService<ILogger<TelegramNotifier>>()));
+builder.Services.AddHostedService(sp => sp.GetRequiredService<TelegramNotifier>());
 var app = builder.Build();
 // Fail visibly at startup if the required native module is missing.
 _ = NativeMac.Parse("02:11:22:33:44:55");
@@ -44,7 +46,7 @@ app.UseDefaultFiles(); app.UseStaticFiles();
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
 app.MapGet("/api/session", () => new { token = sessionToken });
 app.MapGet("/api/state", (NetworkManager m) => m.Snapshot);
-app.MapGet("/api/settings", (NetworkManager m, CredentialStore c) => { var cred = c.Read(); return new { settings = m.Settings, credentials = new { readConfigured = cred.ReadCommunity != "", writeConfigured = cred.WriteCommunity != "", adminConfigured = cred.AdminUser != "", adminUser = cred.AdminUser, hostCommunityConfigured = cred.HostCommunity != "", adminLoginRejected = m.AdminLoginRejected }, interfaces = NetworkScope.Interfaces(), vendors = Oui.Count }; });
+app.MapGet("/api/settings", (NetworkManager m, CredentialStore c) => { var cred = c.Read(); return new { settings = m.Settings, credentials = new { readConfigured = cred.ReadCommunity != "", writeConfigured = cred.WriteCommunity != "", adminConfigured = cred.AdminUser != "", adminUser = cred.AdminUser, hostCommunityConfigured = cred.HostCommunity != "", telegramConfigured = cred.TelegramToken != "", adminLoginRejected = m.AdminLoginRejected }, interfaces = NetworkScope.Interfaces(), vendors = Oui.Count }; });
 app.MapPut("/api/settings", async (Settings s, NetworkManager m, CancellationToken ct) => { await m.Configure(s, ct); return Results.Ok(m.Settings); });
 app.MapPut("/api/credentials", (CredentialsUpdate value, CredentialStore c, NetworkManager m) => {
     c.Update(value);
@@ -83,6 +85,12 @@ app.Map("/api/terminal/ws", async (HttpContext context, ConsoleService c) => {
     using var socket = await context.WebSockets.AcceptWebSocketAsync();
     await c.Run(socket, context.Request.Query["address"].ToString(), context.RequestAborted);
 });
+app.MapGet("/api/traffic", (NetworkManager m, int? minutes) => m.TrafficOverview(minutes ?? 60));
+app.MapGet("/api/traffic/port", (NetworkManager m, string address, int ifIndex, int? minutes) => m.PortTraffic(address, ifIndex, minutes ?? 60));
+app.MapPost("/api/ports/cable-test", async (CableTestRequest request, NetworkManager m, CancellationToken ct) => Results.Ok(await m.TestCable(request.Address, request.IfIndex, request.ConfirmActive, ct)));
+app.MapGet("/api/telegram", (TelegramNotifier t) => t.Status);
+app.MapPost("/api/telegram/test", async (TelegramTestRequest request, TelegramNotifier t, CancellationToken ct) => Results.Ok(new { message = await t.Test(request.ChatId, ct) }));
+app.MapPost("/api/telegram/chats", async (TelegramNotifier t, CancellationToken ct) => Results.Ok(await t.FindChats(ct)));
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok", nativeModule = true }));
 app.Run();
 record PortAction(string Address, int IfIndex, bool Open, bool ConfirmActive = false);

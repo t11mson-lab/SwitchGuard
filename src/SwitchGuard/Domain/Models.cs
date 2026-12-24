@@ -33,7 +33,39 @@ public sealed record Settings {
     public int QuarantineVlan { get; init; } = 999;
     // Full path to winbox.exe for the "Open in WinBox" button; empty disables it.
     public string WinBoxPath { get; init; } = "";
+    // Traffic counters of up ports are read this often (one small request per switch),
+    // independent of the full poll; 0 turns live load sampling off.
+    public int TrafficSampleSeconds { get; init; } = 10;
+    // A port loaded above this share of its link speed for a minute is reported.
+    public int HighLoadPercent { get; init; } = 80;
+    // Input errors (CRC, alignment) above this count in 5 minutes mark a cable problem.
+    public int ErrorThreshold { get; init; } = 10;
+    // Telegram: the bot token lives in secrets.json; the chat id and events are settings.
+    public bool TelegramEnabled { get; init; }
+    public string TelegramChatId { get; init; } = "";
+    public List<string> TelegramEvents { get; init; } = [.. NotificationKinds.All];
 }
+public static class NotificationKinds {
+    public const string Quarantine = "quarantine", NewDevice = "new-device", DeviceDown = "device-down", DeviceUp = "device-up",
+        PortErrors = "port-errors", HighLoad = "high-load", CableFault = "cable-fault", LinkFlaps = "link-flaps";
+    public static readonly string[] All = [Quarantine, NewDevice, DeviceDown, DeviceUp, PortErrors, LinkFlaps, HighLoad, CableFault];
+}
+// One event for external channels (Telegram). Key de-duplicates repeats within a cooldown.
+public sealed record Notification(string Kind, string Text, DateTimeOffset At, string Key = "");
+// Counters of one port read by the live load sampler.
+public sealed record PortCounters(long InOctets, long OutOctets, long InErrors, long OutErrors, string Oper, long? FcsErrors = null, string Duplex = "");
+// Load of one port at one moment (bits per second) and the input errors since the previous sample.
+public sealed record TrafficSample(DateTimeOffset At, long InBps, long OutBps, long Errors = 0);
+// A port symptom that usually means a bad cable, connector or negotiation.
+public sealed record PortIssue(string Address, string DeviceName, string Port, int IfIndex, string Kind, string Severity, string Text, DateTimeOffset Since);
+public sealed record ErrorEvent(DateTimeOffset At, long Count);
+public sealed record CablePair(int Pair, string Status, int? LengthM);
+// Result of the switch's built-in cable diagnostics (TDR) on one port.
+public sealed record CableTest(string Address, string DeviceName, string Port, int IfIndex, DateTimeOffset At, bool LinkUp, List<CablePair> Pairs, string Summary, bool Fault) {
+    public int? LengthM { get; init; }
+    public string Source { get; init; } = "";
+}
+public sealed record CableTestRequest(string Address, int IfIndex, bool ConfirmActive = false);
 // Manual console endpoints of one device. Null fields fall back to auto-detection.
 public sealed record ConsoleOverride(string? TelnetHost = null, int? TelnetPort = null, string? WebUrl = null);
 // Result of the last TCP check of a device's management services; null means not checked.
@@ -81,6 +113,13 @@ public sealed record Port {
     public long OutErrors { get; init; }
     public long? InBps { get; set; }
     public long? OutBps { get; set; }
+    // Load in percent of the link speed (the larger direction); null before two samples.
+    public int? LoadPercent { get; set; }
+    // EtherLike-MIB: FCS (CRC) errors and duplex; empty/null when the switch does not report them.
+    public long? FcsErrors { get; set; }
+    public string Duplex { get; set; } = "";
+    // Short text of the worst current cable/port symptom, empty when healthy.
+    public string Issue { get; set; } = "";
     public bool Protected { get; set; }
     // Closed by moving it into the quarantine VLAN (PVID = quarantine VLAN).
     public bool Quarantined { get; set; }
@@ -133,6 +172,14 @@ public sealed record PortMemory {
     public long LastInOctets { get; set; }
     public long LastOutOctets { get; set; }
     public DateTimeOffset? LastCounterAt { get; set; }
+    // Live sampler: last error counters and link state, recent error/flap events.
+    public long? LastErrors { get; set; }
+    public string LastOper { get; set; } = "";
+    public List<DateTimeOffset> LinkChanges { get; set; } = [];
+    public List<ErrorEvent> ErrorEvents { get; set; } = [];
+    public long? LastFcs { get; set; }
+    public string LastDuplex { get; set; } = "";
+    public DateTimeOffset? HighLoadSince { get; set; }
 }
 // Network history of one client MAC (edge ports only).
 public sealed record ClientLocation(string Device, string DeviceName, string Port, int IfIndex, int? Vlan, DateTimeOffset FirstSeen, DateTimeOffset LastSeen);

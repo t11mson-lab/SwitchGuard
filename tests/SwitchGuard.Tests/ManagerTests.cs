@@ -8,6 +8,7 @@ public sealed class ManualClock : TimeProvider {
     private DateTimeOffset now = new(2026,12,4,10,0,0,TimeSpan.Zero);
     public override DateTimeOffset GetUtcNow() => now;
     public void Advance(int minutes) => now=now.AddMinutes(minutes);
+    public void AdvanceSeconds(int seconds) => now=now.AddSeconds(seconds);
 }
 public sealed class ManagerTests {
     private static (NetworkManager Manager, Store Store, ManualClock Clock) Create() {

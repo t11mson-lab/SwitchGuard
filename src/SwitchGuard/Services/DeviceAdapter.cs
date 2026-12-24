@@ -19,6 +19,10 @@ public interface IDeviceAdapter {
     Task EnsureVlan(Device device, int vlan, string name, Settings settings, CancellationToken ct) => throw new OperationException("Закрытие через карантинный VLAN не поддерживается для этого устройства.");
     Task MoveAccessPort(Device device, Port port, int from, int to, Settings settings, CancellationToken ct) => throw new OperationException("Закрытие через карантинный VLAN не поддерживается для этого устройства.");
     Task<Dictionary<int, PortObservation>?> ObservePorts(Device device, IReadOnlyCollection<int> ifIndexes, int vlan, Settings settings, CancellationToken ct) => Task.FromResult<Dictionary<int, PortObservation>?>(null);
+    // Live load: traffic and error counters, link state and duplex of the given ports in a few GETs.
+    Task<Dictionary<int, PortCounters>?> ReadCounters(Device device, IReadOnlyCollection<int> ifIndexes, Settings settings, CancellationToken ct) => Task.FromResult<Dictionary<int, PortCounters>?>(null);
+    // The switch's built-in cable diagnostics (TDR) of one copper port.
+    Task<CableTest> TestCable(Device device, Port port, Settings settings, CancellationToken ct) => throw new OperationException("Проверка кабеля не поддерживается для этого устройства.");
     Task<List<Target>> Discover(Settings settings, CancellationToken ct);
     Task<List<Target>> Discover(Settings settings, IProgress<int> progress, CancellationToken ct) => Discover(settings, ct);
     // Persist the running configuration (survives a switch reboot). Returns a short device response.
@@ -199,6 +203,37 @@ public sealed class SnmpAdapter(CredentialStore credentials, Func<string, Settin
     public async Task<(string Admin, string Oper)?> ReadPortState(Device device, int ifIndex, Settings settings, CancellationToken ct) {
         var values = await Client(device.Address, settings).Get([$"{IfTable}.7.{ifIndex}", $"{IfTable}.8.{ifIndex}"], ct);
         return values.Count == 2 ? (Admin(values[0].Data), Oper(values[1].Data)) : null;
+    }
+    private const string Dot3 = "1.3.6.1.2.1.10.7.2.1";
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> noDot3 = new();
+    // Nine columns per port, four ports per GET: well under the PDU size every agent accepts.
+    public async Task<Dictionary<int, PortCounters>?> ReadCounters(Device device, IReadOnlyCollection<int> ifIndexes, Settings settings, CancellationToken ct) {
+        var client = Client(device.Address, settings); var result = new Dictionary<int, PortCounters>();
+        foreach (var chunk in ifIndexes.Chunk(4)) {
+            List<string> Oids(bool dot3) => chunk.SelectMany(i => new[] { $"{IfX}.6.{i}", $"{IfX}.10.{i}", $"{IfTable}.10.{i}", $"{IfTable}.16.{i}", $"{IfTable}.14.{i}", $"{IfTable}.20.{i}", $"{IfTable}.8.{i}" }
+                .Concat(dot3 ? [$"{Dot3}.3.{i}", $"{Dot3}.19.{i}"] : [])).ToList();
+            List<Variable> values;
+            bool dot3 = !noDot3.ContainsKey(device.Address);
+            try { values = (await client.Get(Oids(dot3), ct)).ToList(); }
+            // RouterOS answers EtherLike-MIB with an integer the SNMP parser rejects; read without it from then on.
+            catch (OperationException ex) when (dot3 && ex.Message.StartsWith("Получен некорректный ответ", StringComparison.Ordinal)) {
+                noDot3[device.Address] = true;
+                values = (await client.Get(Oids(false), ct)).ToList();
+            }
+            foreach (var i in chunk) {
+                long? Num(string oid) => values.FirstOrDefault(v => v.Id.ToString() == oid) is { } v && v.Data.TypeCode is SnmpType.Counter32 or SnmpType.Counter64 or SnmpType.Gauge32 or SnmpType.Integer32 && ulong.TryParse(v.Data.ToString(), out var n) ? (long)Math.Min(n, long.MaxValue) : null;
+                var oper = values.FirstOrDefault(v => v.Id.ToString() == $"{IfTable}.8.{i}")?.Data;
+                var duplex = Num($"{Dot3}.19.{i}") switch { 2 => "half", 3 => "full", _ => "" };
+                result[i] = new(Num($"{IfX}.6.{i}") ?? Num($"{IfTable}.10.{i}") ?? 0, Num($"{IfX}.10.{i}") ?? Num($"{IfTable}.16.{i}") ?? 0,
+                    Num($"{IfTable}.14.{i}") ?? 0, Num($"{IfTable}.20.{i}") ?? 0, Oper(oper), Num($"{Dot3}.3.{i}"), duplex);
+            }
+        }
+        return result;
+    }
+    public Task<CableTest> TestCable(Device device, Port port, Settings settings, CancellationToken ct) {
+        if (!settings.NetworkWritesEnabled) throw new OperationException("Тест кабеля запускается командой SNMP SET: разрешите изменение реальных устройств в настройках.");
+        if (credentials.Read().WriteCommunity == "" && clientFactory is null) throw new OperationException("Не задана SNMP community для записи.");
+        return CableDiagnostics.Run(device, port, Client(device.Address, settings), Client(device.Address, settings, true), ct);
     }
     public async Task<string> SaveConfig(Device device, Settings settings, CancellationToken ct) {
         if (!settings.NetworkWritesEnabled) throw new OperationException("Изменение реальных устройств выключено в настройках.");

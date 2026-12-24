@@ -47,9 +47,9 @@ public sealed class Store {
     }
 }
 // HostCommunity is for client computers only: the switch community is never sent to them.
-public sealed record Credentials(string ReadCommunity = "", string WriteCommunity = "", string AdminUser = "", string AdminPassword = "", string HostCommunity = "");
+public sealed record Credentials(string ReadCommunity = "", string WriteCommunity = "", string AdminUser = "", string AdminPassword = "", string HostCommunity = "", string TelegramToken = "");
 // Null fields keep the stored value; an empty string clears it.
-public sealed record CredentialsUpdate(string? ReadCommunity = null, string? WriteCommunity = null, string? AdminUser = null, string? AdminPassword = null, string? HostCommunity = null);
+public sealed record CredentialsUpdate(string? ReadCommunity = null, string? WriteCommunity = null, string? AdminUser = null, string? AdminPassword = null, string? HostCommunity = null, string? TelegramToken = null);
 public sealed class CredentialStore(Store store) {
     private readonly string file = Path.Combine(store.DirectoryPath, "secrets.json");
     public Credentials Read() {
@@ -58,15 +58,17 @@ public sealed class CredentialStore(Store store) {
             Environment.GetEnvironmentVariable("SWITCHGUARD_SNMP_WRITE") ?? saved.WriteCommunity,
             Environment.GetEnvironmentVariable("SWITCHGUARD_ADMIN_USER") ?? saved.AdminUser ?? "",
             Environment.GetEnvironmentVariable("SWITCHGUARD_ADMIN_PASSWORD") ?? saved.AdminPassword ?? "",
-            Environment.GetEnvironmentVariable("SWITCHGUARD_HOST_COMMUNITY") ?? saved.HostCommunity ?? "");
+            Environment.GetEnvironmentVariable("SWITCHGUARD_HOST_COMMUNITY") ?? saved.HostCommunity ?? "",
+            Environment.GetEnvironmentVariable("SWITCHGUARD_TELEGRAM_TOKEN") ?? saved.TelegramToken ?? "");
     }
     public void Update(CredentialsUpdate update) {
         var saved = File.Exists(file) ? JsonSerializer.Deserialize<Credentials>(File.ReadAllText(file), Store.Json) ?? new() : new();
-        Save(new(update.ReadCommunity ?? saved.ReadCommunity, update.WriteCommunity ?? saved.WriteCommunity, update.AdminUser ?? saved.AdminUser ?? "", update.AdminPassword ?? saved.AdminPassword ?? "", update.HostCommunity ?? saved.HostCommunity ?? ""));
+        Save(new(update.ReadCommunity ?? saved.ReadCommunity, update.WriteCommunity ?? saved.WriteCommunity, update.AdminUser ?? saved.AdminUser ?? "", update.AdminPassword ?? saved.AdminPassword ?? "", update.HostCommunity ?? saved.HostCommunity ?? "", update.TelegramToken ?? saved.TelegramToken ?? ""));
     }
     public void Save(Credentials value) {
         if (value.ReadCommunity.Length > 128 || value.WriteCommunity.Length > 128 || value.HostCommunity.Length > 128) throw new OperationException("SNMP community не должна превышать 128 символов.");
         if (value.AdminUser.Length > 64 || value.AdminPassword.Length > 128 || value.AdminUser.Any(char.IsControl) || value.AdminPassword.Any(char.IsControl)) throw new OperationException("Некорректный логин или пароль администратора.");
+        if (value.TelegramToken != "" && !System.Text.RegularExpressions.Regex.IsMatch(value.TelegramToken, @"^\d{5,16}:[A-Za-z0-9_-]{30,64}$")) throw new OperationException("Токен Telegram-бота выглядит как 123456789:AA… — скопируйте его из @BotFather целиком.");
         var temporary = file + ".tmp";
         var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write };
         if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;

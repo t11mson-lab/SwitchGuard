@@ -6,6 +6,7 @@
   <title>SwitchGuard — управление сетью</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/vendor/xterm/xterm.css"><link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
+  <script src="/traffic.js" defer></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -15,6 +16,7 @@
     <nav aria-label="Основная навигация">
       <a href="#overview" data-page="overview"><span>◫</span>Обзор</a>
       <a href="#devices" data-page="devices"><span>▤</span>Коммутаторы<span class="nav-count" id="device-count">—</span></a>
+      <a href="#traffic" data-page="traffic"><span>∿</span>Нагрузка и кабели<span class="nav-count issue-count" id="issue-count" hidden>0</span></a>
       <a href="#terminals" data-page="terminals"><span>›_</span>Терминалы<span class="nav-count terminal-indicator" id="terminal-indicator" hidden>●</span></a>
       <a href="#topology" data-page="topology"><span>⌘</span>Топология</a>
       <a href="#clients" data-page="clients"><span>⌂</span>Клиенты<span class="nav-count" id="client-count">—</span></a>

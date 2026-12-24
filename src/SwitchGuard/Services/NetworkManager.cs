@@ -5,7 +5,7 @@ namespace SwitchGuard.Services;
 
 // State locks protect only short in-memory/SQLite updates. Network I/O never holds
 // them. Inventory, discovery and user commands run independently.
-public sealed class NetworkManager {
+public sealed partial class NetworkManager {
     private readonly Store store;
     private readonly TimeProvider clock;
     private readonly DemoAdapter demo;
@@ -87,13 +87,15 @@ public sealed class NetworkManager {
     }
     private Device Evaluate(Device d) {
         var ports = d.Ports.Select(p => p with { }).ToList();
-        foreach (var p in ports) PortPolicy.Evaluate(d, p, Memory(d.Address, p.IfIndex), settings, clock.GetUtcNow(), current.Devices);
+        var now = clock.GetUtcNow();
+        foreach (var p in ports) { var m = Memory(d.Address, p.IfIndex); PortPolicy.Evaluate(d, p, m, settings, now, current.Devices); ApplyHealth(d, p, m, now); }
         return ApplyConfigState(d with { Ports = ports });
     }
     private void Merge(Device device, bool observation) {
         // A read that finishes after its device was removed from the list must not bring it back.
         if (!settings.Targets.Any(t => t.Address == device.Address)) return;
-        if (observation && device.Status == "online" && device.Complete) foreach (var p in device.Ports) Rates(device.Address, p);
+        var previousStatus = current.Devices.FirstOrDefault(d => d.Address == device.Address)?.Status;
+        if (observation && device.Status == "online" && device.Complete) foreach (var p in device.Ports) ApplyCounters(device.Address, p, new(p.InOctets, p.OutOctets, p.InErrors, p.OutErrors, p.Oper), clock.GetUtcNow());
         if (observation) foreach (var p in device.Ports)
             PortPolicy.Observe(p, Memory(device.Address, p.IfIndex), clock.GetUtcNow(), device.Status == "online" && device.Complete, TimeSpan.FromSeconds(settings.ScanIntervalSeconds * 2));
         var list = current.Devices.Where(d => d.Address != device.Address).Append(device).OrderBy(d => d.Profile == "router" ? 1 : 0).ThenBy(d => d.Name, StringComparer.Ordinal).ToList();
@@ -103,6 +105,8 @@ public sealed class NetworkManager {
             DetectNewDevices(current.Devices.First(d => d.Address == device.Address));
             DetectQuarantineLocked(current.Devices.First(d => d.Address == device.Address));
         }
+        if (observation) TrackAvailability(previousStatus, device);
+        ReportIssues(current.Devices.First(d => d.Address == device.Address));
     }
     // Something plugged into a quarantined port: the switch sees its link and MAC in the
     // isolated VLAN. One alert per connection episode (link up after down); MACs that
@@ -121,7 +125,10 @@ public sealed class NetworkManager {
             }
             foreach (var mac in fresh) {
                 var open = current.Alerts.FindIndex(a => a.Id == m.QuarantineAlertId && a.Mac == "");
-                if (open >= 0) current.Alerts[open] = current.Alerts[open] with { Mac = mac, Vendor = Infrastructure.Oui.Vendor(mac) };
+                if (open >= 0) {
+                    current.Alerts[open] = current.Alerts[open] with { Mac = mac, Vendor = Infrastructure.Oui.Vendor(mac) };
+                    Notify(NotificationKinds.Quarantine, $"🔒 Порт {port.Name} ({Where(device)}): устройство определено\nMAC {mac}{(Infrastructure.Oui.Vendor(mac) is { Length: > 0 } v ? " · " + v : "")}");
+                }
                 else Raise(device, port, mac, now);
                 added = true;
             }
@@ -138,6 +145,7 @@ public sealed class NetworkManager {
         var alert = new DeviceAlert(++alertSequence, now, device.Address, device.Name, port.Name, port.IfIndex, mac, settings.QuarantineVlan, vendor, "") { Kind = "quarantine" };
         current.Alerts = current.Alerts.Append(alert).TakeLast(100).ToList();
         store.Audit("quarantine-connect", device.Address, port.Name, $"Подключение к закрытому порту{(mac != "" ? " · " + mac : "")}{(vendor != "" ? " · " + vendor : "")}", "warning", settings.Mode);
+        Notify(NotificationKinds.Quarantine, $"🔒 Подключение к закрытому порту {port.Name}\n{Where(device)}" + (mac != "" ? $"\nMAC {mac}" + (vendor != "" ? " · " + vendor : "") : "") + $"\nПорт в карантинном VLAN {settings.QuarantineVlan}: доступа в сеть нет.");
         return alert;
     }
     // Quarantined ports are watched every few seconds with one small request per switch
@@ -163,14 +171,6 @@ public sealed class NetworkManager {
                 DetectQuarantineLocked(current.Devices.First(d => d.Address == device.Address));
             }
         }
-    }
-    private void Rates(string address, Port p) {
-        var m = Memory(address, p.IfIndex); var now = clock.GetUtcNow();
-        if (m.LastCounterAt is { } before && now > before && p.InOctets >= m.LastInOctets && p.OutOctets >= m.LastOutOctets && now - before < TimeSpan.FromMinutes(30)) {
-            var seconds = (now - before).TotalSeconds;
-            p.InBps = (long)((p.InOctets - m.LastInOctets) * 8 / seconds); p.OutBps = (long)((p.OutOctets - m.LastOutOctets) * 8 / seconds);
-        }
-        m.LastInOctets = p.InOctets; m.LastOutOctets = p.OutOctets; m.LastCounterAt = now;
     }
     private void RecordClient(Device device, Port port, MacEntry mac, string ip, DateTimeOffset now) {
         if (!clients.TryGetValue(mac.Address, out var c)) {
@@ -202,6 +202,7 @@ public sealed class NetworkManager {
                 var vendor = Infrastructure.Oui.Vendor(mac.Address); var ip = ips.GetValueOrDefault(mac.Address) ?? "";
                 current.Alerts = current.Alerts.Append(new DeviceAlert(++alertSequence, now, device.Address, device.Name, port.Name, port.IfIndex, mac.Address, mac.Vlan, vendor, ip)).TakeLast(100).ToList();
                 store.Audit("new-device", device.Address, port.Name, $"Новое устройство {mac.Address}{(vendor != "" ? " · " + vendor : "")}{(ip != "" ? " · " + ip : "")}{(mac.Vlan is { } v ? " · VLAN " + v : "")}", "warning", settings.Mode);
+                Notify(NotificationKinds.NewDevice, $"🆕 Новое устройство на порту {port.Name}\n{Where(device)}\nMAC {mac.Address}" + (vendor != "" ? " · " + vendor : "") + (ip != "" ? "\nIP " + ip : "") + (mac.Vlan is { } nv ? $"\nVLAN {nv}" : ""));
                 added = true;
             }
             memory.Baselined = true;
@@ -232,6 +233,7 @@ public sealed class NetworkManager {
                 revision++; obsolete = scopeCancellation; scopeCancellation = new();
                 foreach (var m in memories.Values) Reset(m);
                 current = new() { Mode = next.Mode };
+                Traffic.Clear(); cableTests.Clear(); reportedDown.Clear(); activeIssues.Clear();
             }
             settings = next with { Targets = next.Targets.ToList() };
             if (reset) LoadModeState();
@@ -438,7 +440,8 @@ public sealed class NetworkManager {
         var removed = settings.Targets.Where(t => set.Contains(t.Address)).Select(t => t.Address).ToList();
         if (removed.Count == 0) return 0;
         settings = settings with { Targets = settings.Targets.Where(t => !set.Contains(t.Address)).ToList() };
-        foreach (var a in removed) { discovered.Remove(a); backoff.Remove(a); }
+        foreach (var a in removed) { discovered.Remove(a); backoff.Remove(a); reportedDown.Remove(a); }
+        Traffic.Forget(set.Contains);
         var list = current.Devices.Where(d => !set.Contains(d.Address)).ToList();
         current = current with { Devices = list, Rediscovery = current.Rediscovery is { } r ? r with { Missing = r.Missing.Where(m => !set.Contains(m.Address)).ToList() } : null };
         current = current with { Devices = list.Select(Evaluate).ToList(), Topology = BuildTopology(list) };
@@ -842,7 +845,18 @@ public sealed class NetworkManager {
     private sealed class InlineProgress(Action<int> report) : IProgress<int> { public void Report(int value) => report(value); }
 }
 public sealed class ScanWorker(NetworkManager manager, ILogger<ScanWorker> logger) : BackgroundService {
-    protected override Task ExecuteAsync(CancellationToken token) => Task.WhenAll(Loop(false, token), Loop(true, token), Quarantine(token));
+    protected override Task ExecuteAsync(CancellationToken token) => Task.WhenAll(Loop(false, token), Loop(true, token), Quarantine(token), Traffic(token));
+    // Live load of every port between full polls.
+    private async Task Traffic(CancellationToken token) {
+        while (!token.IsCancellationRequested) {
+            var seconds = manager.Settings.TrafficSampleSeconds;
+            try { if (seconds > 0) await manager.SampleTraffic(token); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
+            catch (Exception ex) { logger.LogError(ex, "Ошибка замера нагрузки"); }
+            try { await Task.Delay(TimeSpan.FromSeconds(seconds > 0 ? seconds : 10), token); }
+            catch (OperationCanceledException) { break; }
+        }
+    }
     // Closed (quarantined) ports are checked every 3 seconds so a connection is reported fast.
     private async Task Quarantine(CancellationToken token) {
         while (!token.IsCancellationRequested) {

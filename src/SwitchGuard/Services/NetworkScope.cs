@@ -51,6 +51,13 @@ public sealed class NetworkScope {
         if (s.ClosePortMode is not ("quarantine" or "shutdown")) throw new OperationException("Неизвестный способ закрытия порта.");
         if (s.QuarantineVlan is < 2 or > 4094) throw new OperationException("VLAN карантина: от 2 до 4094 (VLAN 1 не подходит).");
         if (s.ForgetDiscoveredHours is < 0 or > 8760) throw new OperationException("Срок забывания найденных устройств: 0–8760 часов (0 — не забывать).");
+        if (s.TrafficSampleSeconds is not 0 and (< 5 or > 300)) throw new OperationException("Замер нагрузки: от 5 до 300 секунд (0 — выключить).");
+        if (s.HighLoadPercent is < 10 or > 100) throw new OperationException("Порог нагрузки: от 10 до 100 %.");
+        if (s.ErrorThreshold is < 1 or > 100000) throw new OperationException("Порог ошибок: от 1 до 100000 за 5 минут.");
+        if ((s.TelegramChatId ?? "") != "" && !System.Text.RegularExpressions.Regex.IsMatch(s.TelegramChatId!, @"^(-?\d{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31})$"))
+            throw new OperationException("ID чата Telegram — число (например 123456789 или -1001234567890) или @имя_канала.");
+        if (s.TelegramEnabled && (s.TelegramChatId ?? "") == "") throw new OperationException("Для уведомлений в Telegram укажите ID чата (кнопка «Найти чат»).");
+        if ((s.TelegramEvents ?? []).Any(e => !NotificationKinds.All.Contains(e))) throw new OperationException("Неизвестный тип уведомления.");
         ParseCidr(s.DiscoveryCidr);
         if (s.Targets.Count > 64 || s.Targets.Select(t => t.Address).Distinct().Count() != s.Targets.Count) throw new OperationException("Допускается до 64 различных адресов устройств.");
         foreach (var t in s.Targets) {
